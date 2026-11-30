@@ -83,20 +83,21 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
 
     LaunchedEffect(feed.previewUrl, feed.previewStream) {
         previewPlayerFailed = false
+        val previewUrl = feed.previewUrl
         val stream = feed.previewStream
-        if (feed.previewUrl == null || stream == null) {
+        if (previewUrl == null || stream == null) {
             previewPlayer.playWhenReady = false
             previewPlayer.stop()
             previewPlayer.clearMediaItems()
             previewFullscreen = false
         } else {
-            if (previewPlayer.currentMediaItem?.mediaId == feed.previewUrl) return@LaunchedEffect
+            if (previewPlayer.currentMediaItem?.mediaId == previewUrl) return@LaunchedEffect
             stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
             val factory = PlayerHolder.youtubeMediaSourceFactory(ctx)
             val sources = stream.urls.mapIndexed { index, url ->
                 val item = MediaItem.Builder()
                     .setUri(url)
-                    .setMediaId(if (index == 0) feed.previewUrl else "${feed.previewUrl}:$index")
+                    .setMediaId(if (index == 0) previewUrl else "$previewUrl:$index")
                     .build()
                 factory.createMediaSource(item)
             }
