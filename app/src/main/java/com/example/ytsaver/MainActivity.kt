@@ -19,8 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -64,8 +64,9 @@ class MainActivity : ComponentActivity() {
             val job by vm.state.collectAsStateWithLifecycle()
             val playing by PlayerHolder.playing.collectAsStateWithLifecycle()
             val videoPlaying by PlayerHolder.videoPlaying.collectAsStateWithLifecycle()
+            val feedPreviewSnapshot = rememberSnapshot(vm.feedPreviewPlayer)
             val rootView = LocalView.current
-            SideEffect { rootView.keepScreenOn = videoPlaying }
+            SideEffect { rootView.keepScreenOn = videoPlaying || feedPreviewSnapshot.isPlaying }
             DisposableEffect(rootView) {
                 onDispose { rootView.keepScreenOn = false }
             }
@@ -227,6 +228,9 @@ fun App(vm: DownloaderViewModel) {
     val expandId by vm.expandId.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val queue by PlayerHolder.entries.collectAsStateWithLifecycle()
+    val feed by vm.feed.collectAsStateWithLifecycle()
+    val feedPreviewSnapshot = rememberSnapshot(vm.feedPreviewPlayer)
+    val feedPreviewPlaying = feedPreviewSnapshot.isPlaying
     val settingsOpen by vm.settingsOpen.collectAsStateWithLifecycle()
     val radioOpen by vm.radioOpen.collectAsStateWithLifecycle()
     val detectorOpen by vm.detectorOpen.collectAsStateWithLifecycle()
@@ -234,10 +238,40 @@ fun App(vm: DownloaderViewModel) {
     val job by vm.state.collectAsStateWithLifecycle()
     val favoritesOpen by vm.favoritesOpen.collectAsStateWithLifecycle()
     val playlistsOpen by vm.playlistsOpen.collectAsStateWithLifecycle()
+    val playerVideoPlaying by PlayerHolder.videoPlaying.collectAsStateWithLifecycle()
+    val playerCurrentIsVideo = queue.getOrNull(PlayerHolder.peek()?.currentMediaItemIndex ?: 0)?.format == "MP4"
+    var miniVideoSource by rememberSaveable { mutableStateOf<VideoMiniSource?>(null) }
+    var browserMiniPlayer by rememberSaveable { mutableStateOf(false) }
+    var browserVideoPlaying by remember { mutableStateOf(false) }
     var guideOpen by rememberSaveable { mutableStateOf(false) }
     // the (i) button is shown once after the first install and once after every update; opening it hides it for good
     val appVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     var showGuideButton by remember { mutableStateOf(Prefs.str(ctx, "guide_seen_version") != appVersion) }
+
+    val goHome = {
+        val source = videoMiniSourceAfterHome(
+            playerVideoPlaying = playerVideoPlaying,
+            searchPreviewPlaying = feedPreviewPlaying,
+            browserVideoPlaying = browserVideoPlaying,
+            browserOpen = browserUrl != null,
+        )
+        miniVideoSource = source
+        browserMiniPlayer = source == VideoMiniSource.BROWSER
+        if (browserUrl != null && source != VideoMiniSource.BROWSER) vm.closeBrowser()
+        vm.goHome(keepFeedPreview = source == VideoMiniSource.SEARCH_PREVIEW)
+    }
+
+    LaunchedEffect(tab, miniVideoSource) {
+        if (tab == 0 && miniVideoSource == VideoMiniSource.SEARCH_PREVIEW) miniVideoSource = null
+    }
+    LaunchedEffect(queue, feed.previewUrl, browserUrl, playerCurrentIsVideo) {
+        if (miniVideoSource == VideoMiniSource.PLAYER && !playerCurrentIsVideo) miniVideoSource = null
+        if (miniVideoSource == VideoMiniSource.SEARCH_PREVIEW && feed.previewUrl == null) miniVideoSource = null
+        if (browserUrl == null && miniVideoSource == VideoMiniSource.BROWSER) {
+            miniVideoSource = null
+            browserMiniPlayer = false
+        }
+    }
 
     // "Removed – Undo" after a removal from the Media / History lists
     val undo by vm.undo.collectAsStateWithLifecycle()
@@ -255,64 +289,62 @@ fun App(vm: DownloaderViewModel) {
     val permSetup by vm.permSetup.collectAsStateWithLifecycle()
     if (permSetup != 0) PermissionSetupDialog(review = permSetup == 2, onFinish = vm::closePermissionSetup)
 
-    Column(
+    Box(
         Modifier.fillMaxSize().then(
             if (playerOpen) Modifier else Modifier.systemBarsPadding(),
         ),
     ) {
+        Column(Modifier.fillMaxSize()) {
         if (playerOpen) {
-            PlayerScreen(vm, onClose = vm::closePlayer)
-        } else if (browserUrl != null) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                BrowserScreen(vm, browserUrl.orEmpty(), onClose = vm::closeBrowser)
-                if (queue.isNotEmpty() && !compactMiniPlayer) {
-                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
-                }
-            }
-            if (queue.isNotEmpty() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            PlayerScreen(vm, onClose = vm::closePlayer, onHome = goHome)
+        } else if (browserUrl != null && !browserMiniPlayer) {
+            Spacer(Modifier.weight(1f).fillMaxWidth())
         } else if (radioOpen) {
             Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(1, vm)) {
-                RadioScreen(vm, onClose = vm::closeRadio)
-                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                RadioScreen(vm, onClose = goHome)
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
             }
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (detectorOpen) {
             Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(0, vm)) {
-                DetectorScreen(vm, onClose = vm::closeDetector)
-                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                DetectorScreen(vm, onClose = goHome)
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
             }
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (settingsOpen) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 SettingsScreen(
                     vm,
-                    onClose = vm::closeSettings,
+                    onClose = {
+                        vm.closeSettings()
+                        goHome()
+                    },
                     onCompactMiniPlayerChanged = { compactMiniPlayer = it },
                 )
-                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
             }
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (favoritesOpen || playlistsOpen) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (favoritesOpen) {
-                    FavoritesScreen(vm, onClose = vm::closeFavorites)
+                    FavoritesScreen(vm, onClose = goHome)
                 } else {
-                    Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(vm)) {
-                        PlaylistsScreen(vm, onClose = vm::closePlaylists)
+                    Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(goHome)) {
+                        PlaylistsScreen(vm, onClose = goHome)
                     }
                 }
-                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
             }
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
-            BottomTabs(favoritesOpen, playlistsOpen, vm)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            BottomTabs(favoritesOpen, playlistsOpen, vm, goHome)
         } else if (tab == 4) {
             // ---- VV = the one main screen: header + dashboard. Search / Download / Media / History open from it.
             Row(
@@ -363,22 +395,22 @@ fun App(vm: DownloaderViewModel) {
             HorizontalDivider(color = Muted.copy(alpha = 0.25f))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 HomeTab(vm)
-                if (queue.isNotEmpty() && !compactMiniPlayer) {
+                if (queue.isNotEmpty() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
-            if (queue.isNotEmpty() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
-            if (Prefs.showHomeLibraryTabs(ctx)) BottomTabs(false, false, vm)
+            if (queue.isNotEmpty() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (Prefs.showHomeLibraryTabs(ctx)) BottomTabs(false, false, vm, goHome)
         } else {
             // ---- a page opened from VV: its own window with a back arrow; Back (button or gesture) returns to VV
-            BackHandler { vm.setTab(4) }
+            BackHandler { goHome() }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(52.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { vm.setTab(4) }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "رجوع"))
+                IconButton(onClick = goHome) {
+                    Icon(Icons.Filled.Home, contentDescription = tr("Home", "الرئيسية"))
                 }
                 Text(
                     when (tab) {
@@ -418,20 +450,99 @@ fun App(vm: DownloaderViewModel) {
                     3 -> PageWatermark(R.drawable.watermark_history)
                 }
                 when (tab) {
-                    0 -> Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(vm)) {
-                        FeedTab(vm, onBackToHome = { vm.setTab(4) })
+                    0 -> Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(goHome)) {
+                        FeedTab(vm, onBackToHome = goHome)
                     }
                     1 -> DownloadTab(vm)
                     2 -> MediaTab(vm)
                     else -> HistoryTab(vm)
                 }
-                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer && miniVideoSource == null) {
                     MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
-            if (tab == 2 && Prefs.showMediaLibraryTabs(ctx)) BottomTabs(false, false, vm)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer && miniVideoSource == null) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (tab == 2 && Prefs.showMediaLibraryTabs(ctx)) BottomTabs(false, false, vm, goHome)
+        }
+        }
+
+        if (browserUrl != null) {
+            BrowserScreen(
+                vm = vm,
+                startUrl = browserUrl.orEmpty(),
+                onClose = {
+                    browserMiniPlayer = false
+                    miniVideoSource = null
+                    vm.closeBrowser()
+                },
+                miniMode = browserMiniPlayer,
+                onHome = { active ->
+                    browserVideoPlaying = active
+                    goHome()
+                },
+                onExpand = {
+                    browserMiniPlayer = false
+                    miniVideoSource = null
+                },
+                onVideoPlayingChanged = { browserVideoPlaying = it },
+                modifier = if (browserMiniPlayer) {
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp).size(width = 232.dp, height = 184.dp)
+                } else {
+                    Modifier.fillMaxSize()
+                },
+            )
+        }
+        if (browserUrl != null && !browserMiniPlayer && queue.isNotEmpty() && miniVideoSource == null) {
+            MiniPlayer(
+                vm::openPlayer,
+                vm::stopPlayback,
+                compacted = compactMiniPlayer,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            )
+        }
+
+        val miniNativePlayer = when (miniVideoSource) {
+            VideoMiniSource.PLAYER -> PlayerHolder.peek()
+            VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer
+            else -> null
+        }
+        if (miniNativePlayer != null) {
+            val title = when (miniVideoSource) {
+                VideoMiniSource.PLAYER -> {
+                    val index = PlayerHolder.peek()?.currentMediaItemIndex ?: 0
+                    queue.getOrNull(index)?.name?.let(::prettyName).orEmpty()
+                }
+                VideoMiniSource.SEARCH_PREVIEW ->
+                    feed.items.firstOrNull { it.url == feed.previewUrl }?.title.orEmpty()
+                else -> ""
+            }
+            MiniVideoWindow(
+                player = miniNativePlayer,
+                title = title,
+                onOpen = {
+                    when (miniVideoSource) {
+                        VideoMiniSource.PLAYER -> {
+                            miniVideoSource = null
+                            vm.openPlayer()
+                        }
+                        VideoMiniSource.SEARCH_PREVIEW -> {
+                            miniVideoSource = null
+                            vm.setTab(0)
+                        }
+                        else -> Unit
+                    }
+                },
+                onDismiss = {
+                    when (miniVideoSource) {
+                        VideoMiniSource.PLAYER -> vm.stopPlayback()
+                        VideoMiniSource.SEARCH_PREVIEW -> vm.stopFeedPreview()
+                        else -> Unit
+                    }
+                    miniVideoSource = null
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+            )
         }
     }
 
@@ -554,16 +665,16 @@ fun NotificationsDialog(
  * main tabs (Search / Download / Media / History).
  */
 @Composable
-private fun BottomTabs(favoritesOpen: Boolean, playlistsOpen: Boolean, vm: DownloaderViewModel) {
+private fun BottomTabs(favoritesOpen: Boolean, playlistsOpen: Boolean, vm: DownloaderViewModel, onHome: () -> Unit) {
     HorizontalDivider(color = Muted.copy(alpha = 0.25f))
     Row(Modifier.fillMaxWidth().height(56.dp).background(MaterialTheme.colorScheme.surface)) {
         BottomTab(
             selected = favoritesOpen, label = tr("Favorites", "المفضلة"),
-            onClick = { if (favoritesOpen) vm.closeFavorites() else vm.openFavorites() },
+            onClick = { if (favoritesOpen) onHome() else vm.openFavorites() },
         ) { tint -> Sym(if (favoritesOpen) R.drawable.ic_heart else R.drawable.ic_heart_outline, 24.dp, tint = if (favoritesOpen) HeartColor else tint) }
         BottomTab(
             selected = playlistsOpen, label = tr("Playlists", "قوائم التشغيل"),
-            onClick = { if (playlistsOpen) vm.closePlaylists() else vm.openPlaylists() },
+            onClick = { if (playlistsOpen) onHome() else vm.openPlaylists() },
         ) { tint -> Sym(R.drawable.ic_queue_music, 24.dp, tint = tint) }
     }
 }
@@ -597,16 +708,14 @@ private fun Modifier.mainPagesSwipe(page: Int, vm: DownloaderViewModel): Modifie
     )
 }
 
-private fun Modifier.returnHomeOnHorizontalSwipe(vm: DownloaderViewModel): Modifier = pointerInput(vm) {
+private fun Modifier.returnHomeOnHorizontalSwipe(onHome: () -> Unit): Modifier = pointerInput(onHome) {
     var drag = 0f
     val threshold = 72.dp.toPx()
     detectHorizontalDragGestures(
         onHorizontalDrag = { _, amount -> drag += amount },
         onDragEnd = {
             if (abs(drag) >= threshold) {
-                vm.closeFavorites()
-                vm.closePlaylists()
-                vm.setTab(4)
+                onHome()
             }
             drag = 0f
         },
