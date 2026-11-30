@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,6 +53,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -879,6 +880,11 @@ fun BrowserScreen(
                     maxLines = 1,
                     fontSize = 12.sp,
                 )
+                val playbackDescription = if (videoPlaying) {
+                    tr("Pause video", "إيقاف الفيديو مؤقتًا")
+                } else {
+                    tr("Play video", "تشغيل الفيديو")
+                }
                 IconButton(
                     onClick = {
                         web.evaluateJavascript(
@@ -887,13 +893,22 @@ fun BrowserScreen(
                         )
                     },
                     enabled = web.url != null,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).semantics {
+                        contentDescription = playbackDescription
+                    },
                 ) {
-                    Icon(
-                        if (videoPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (videoPlaying) tr("Pause video", "إيقاف الفيديو مؤقتًا") else tr("Play video", "تشغيل الفيديو"),
-                        tint = Color.White,
-                    )
+                    if (videoPlaying) {
+                        Row(
+                            Modifier.size(16.dp, 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.width(5.dp).height(14.dp).background(Color.White, RoundedCornerShape(1.dp)))
+                            Box(Modifier.width(5.dp).height(14.dp).background(Color.White, RoundedCornerShape(1.dp)))
+                        }
+                    } else {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
+                    }
                 }
                 TextButton(
                     onClick = {
