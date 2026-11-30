@@ -340,7 +340,11 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         if (!isPictureInPicture) {
         Column(Modifier.fillMaxSize()) {
         if (playerOpen) {
-            PlayerScreen(vm, onClose = vm::closePlayer, onHome = goHome)
+            PlayerScreen(
+                vm,
+                onClose = { if (activeVideoSource != null) goHome() else vm.closePlayer() },
+                onHome = goHome,
+            )
         } else if (browserUrl != null && !browserMiniPlayer) {
             Spacer(Modifier.weight(1f).fillMaxWidth())
         } else if (radioOpen) {
@@ -593,6 +597,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             )
         }
         }
+        BackHandler(enabled = activeVideoSource != null) { goHome() }
     }
 
     if (!isPictureInPicture && guideOpen) FeaturesGuideDialog(onClose = { guideOpen = false })
