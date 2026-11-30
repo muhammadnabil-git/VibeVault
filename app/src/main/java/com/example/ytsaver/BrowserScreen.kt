@@ -875,7 +875,7 @@ fun BrowserScreen(
             ) {
                 Text(
                     pageTitle.ifBlank { hostOf(current) },
-                    Modifier.weight(1f),
+                    Modifier.weight(1f).dismissOnSwipe(onClose),
                     color = Color.White,
                     maxLines = 1,
                     fontSize = 12.sp,

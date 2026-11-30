@@ -1,10 +1,13 @@
 package com.example.ytsaver
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
@@ -50,6 +53,9 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val vm: DownloaderViewModel by viewModels()
+    private val pictureInPicture = mutableStateOf(false)
+    @Volatile private var pictureInPictureEligible = false
+    @Volatile private var preparePictureInPicture: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,7 +98,9 @@ class MainActivity : ComponentActivity() {
                             // frozen while a download or playback runs, so it costs no battery then
                             if (liveBg) LiveBackground(paused = job.phase == Phase.Working || playing)
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                                Box(Modifier.widthIn(max = Vv.maxContentWidth).fillMaxSize()) { App(vm) }
+                                Box(Modifier.widthIn(max = Vv.maxContentWidth).fillMaxSize()) {
+                                    App(vm, isPictureInPicture = pictureInPicture.value)
+                                }
                             }
                         }
                     }
@@ -105,6 +113,31 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent, coldStart = false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
+        val prepare = preparePictureInPicture ?: return
+        prepare()
+        enterPictureInPictureMode(
+            PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build(),
+        )
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pictureInPicture.value = isInPictureInPictureMode
+    }
+
+    internal fun updatePictureInPictureHandler(eligible: Boolean, prepare: (() -> Unit)?) {
+        pictureInPictureEligible = eligible
+        preparePictureInPicture = prepare
     }
 
     override fun onStart() {
@@ -218,7 +251,7 @@ private fun SystemBarsEffect(light: Boolean) {
 }
 
 @Composable
-fun App(vm: DownloaderViewModel) {
+fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     val ctx = LocalContext.current
     var compactMiniPlayer by remember { mutableStateOf(Prefs.bool(ctx, "mini_player_compact", true)) }
     val tab by vm.tab.collectAsStateWithLifecycle()
@@ -248,11 +281,11 @@ fun App(vm: DownloaderViewModel) {
     val appVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     var showGuideButton by remember { mutableStateOf(Prefs.str(ctx, "guide_seen_version") != appVersion) }
 
-    val goHome = {
+    val goHomeWithBrowserState: (Boolean?) -> Unit = { browserPlaying ->
         val source = videoMiniSourceAfterHome(
             playerVideoPlaying = playerVideoPlaying,
             searchPreviewPlaying = feedPreviewPlaying,
-            browserVideoPlaying = browserVideoPlaying,
+            browserVideoPlaying = browserPlaying ?: browserVideoPlaying,
             browserOpen = browserUrl != null,
         )
         miniVideoSource = source
@@ -260,9 +293,19 @@ fun App(vm: DownloaderViewModel) {
         if (browserUrl != null && source != VideoMiniSource.BROWSER) vm.closeBrowser()
         vm.goHome(keepFeedPreview = source == VideoMiniSource.SEARCH_PREVIEW)
     }
+    val goHome = { goHomeWithBrowserState(null) }
 
-    LaunchedEffect(tab, miniVideoSource) {
-        if (tab == 0 && miniVideoSource == VideoMiniSource.SEARCH_PREVIEW) miniVideoSource = null
+    val activeVideoSource = videoMiniSourceAfterHome(
+        playerVideoPlaying = playerVideoPlaying,
+        searchPreviewPlaying = feedPreviewPlaying,
+        browserVideoPlaying = browserVideoPlaying,
+        browserOpen = browserUrl != null,
+    )
+    SideEffect {
+        (ctx as? MainActivity)?.updatePictureInPictureHandler(
+            eligible = activeVideoSource != null,
+            prepare = if (activeVideoSource != null) goHome else null,
+        )
     }
     LaunchedEffect(queue, feed.previewUrl, browserUrl, playerCurrentIsVideo) {
         if (miniVideoSource == VideoMiniSource.PLAYER && !playerCurrentIsVideo) miniVideoSource = null
@@ -291,9 +334,10 @@ fun App(vm: DownloaderViewModel) {
 
     Box(
         Modifier.fillMaxSize().then(
-            if (playerOpen) Modifier else Modifier.systemBarsPadding(),
+            if (playerOpen || isPictureInPicture) Modifier else Modifier.systemBarsPadding(),
         ),
     ) {
+        if (!isPictureInPicture) {
         Column(Modifier.fillMaxSize()) {
         if (playerOpen) {
             PlayerScreen(vm, onClose = vm::closePlayer, onHome = goHome)
@@ -476,24 +520,26 @@ fun App(vm: DownloaderViewModel) {
                     miniVideoSource = null
                     vm.closeBrowser()
                 },
-                miniMode = browserMiniPlayer,
+                miniMode = browserMiniPlayer || isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
-                    goHome()
+                    goHomeWithBrowserState(active)
                 },
                 onExpand = {
                     browserMiniPlayer = false
                     miniVideoSource = null
                 },
                 onVideoPlayingChanged = { browserVideoPlaying = it },
-                modifier = if (browserMiniPlayer) {
+                modifier = if (isPictureInPicture) {
+                    Modifier.fillMaxSize()
+                } else if (browserMiniPlayer) {
                     Modifier.align(Alignment.BottomEnd).padding(12.dp).size(width = 232.dp, height = 184.dp)
                 } else {
                     Modifier.fillMaxSize()
                 },
             )
         }
-        if (browserUrl != null && !browserMiniPlayer && queue.isNotEmpty() && miniVideoSource == null) {
+        if (!isPictureInPicture && browserUrl != null && !browserMiniPlayer && queue.isNotEmpty() && miniVideoSource == null) {
             MiniPlayer(
                 vm::openPlayer,
                 vm::stopPlayback,
@@ -507,7 +553,9 @@ fun App(vm: DownloaderViewModel) {
             VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer
             else -> null
         }
-        if (miniNativePlayer != null) {
+        if (miniNativePlayer != null && isPictureInPicture) {
+            MiniVideoPipContent(miniNativePlayer, modifier = Modifier.fillMaxSize())
+        } else if (miniNativePlayer != null) {
             val title = when (miniVideoSource) {
                 VideoMiniSource.PLAYER -> {
                     val index = PlayerHolder.peek()?.currentMediaItemIndex ?: 0
@@ -544,11 +592,12 @@ fun App(vm: DownloaderViewModel) {
                 modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
             )
         }
+        }
     }
 
-    if (guideOpen) FeaturesGuideDialog(onClose = { guideOpen = false })
+    if (!isPictureInPicture && guideOpen) FeaturesGuideDialog(onClose = { guideOpen = false })
 
-    if (notesOpen) {
+    if (!isPictureInPicture && notesOpen) {
         NotificationsDialog(
             notes = notes,
             startExpanded = expandId,
