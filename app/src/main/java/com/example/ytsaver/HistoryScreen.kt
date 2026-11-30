@@ -8,8 +8,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -86,16 +89,27 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
     // Audio / Video tab, sort order and the open row live in the ViewModel: they are still there after media was played
     val sub by vm.historySub.collectAsStateWithLifecycle()          // 0 = audio, 1 = video
     var selectMode by remember { mutableStateOf(false) }
-    // view: 0 = list, 1 = grid, 2 = sliders (Audio and Video rows on ONE page); the old grid on/off flag is migrated
-    var viewMode by remember { mutableIntStateOf(Prefs.str(ctx, "media_view")?.toIntOrNull() ?: if (Prefs.bool(ctx, "media_grid", false)) 1 else 0) }
+    // History supports List and Sliders; old saved Grid mode is migrated to List.
+    val viewPrefKey = if (history) "history_view" else "media_view"
+    val viewDefault = if (history) 0 else 2
+    var viewMode by remember(history) {
+        val saved = Prefs.str(ctx, viewPrefKey)?.toIntOrNull()
+        val mode = if (history && saved == 1) 0
+        else saved ?: if (!history && Prefs.bool(ctx, "media_grid", false)) 1 else viewDefault
+        if (history && saved == 1) Prefs.putStr(ctx, viewPrefKey, "0")
+        mutableIntStateOf(mode)
+    }
     var viewMenu by remember { mutableStateOf(false) }
-    val grid = viewMode == 1
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    val grid = !history && viewMode == 1
     val sliders = viewMode == 2
     var selected by remember { mutableStateOf(setOf<String>()) }   // uris
     val expanded by vm.historyExpanded.collectAsStateWithLifecycle()   // the one row that is open
     var confirmClear by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     var addToPlaylistsOpen by remember { mutableStateOf(false) }
+    var addPlaylistItem by remember { mutableStateOf<HistoryItem?>(null) }
     var shareItem by remember { mutableStateOf<HistoryItem?>(null) }
     var removeItem by remember { mutableStateOf<HistoryItem?>(null) }   // waiting for the remove confirmation
     val sortPair by vm.historySort.collectAsStateWithLifecycle()        // key: 0 = date, 1 = name, 2 = size
@@ -104,6 +118,15 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
     var sortMenu by remember { mutableStateOf(false) }
     var importOpen by remember { mutableStateOf(false) }
     val showThumbs by vm.historyThumbs.collectAsStateWithLifecycle()
+    val categoryIds = listOf("all", "audio", "video", "youtube", "facebook")
+    val visibleCategories = remember(history, categoryIds) {
+        categoryIds.filter { Prefs.categoryFilter(ctx, history, it) }
+    }
+    val categoryPrefKey = if (history) "history_category_filter" else "media_category_filter"
+    var categoryFilter by remember(history) {
+        mutableStateOf(Prefs.str(ctx, categoryPrefKey)?.takeIf { it in categoryIds } ?: "all")
+    }
+    val activeCategory = if (searchOn && categoryFilter in visibleCategories) categoryFilter else "all"
 
     val audioCount = all.count { it.format == "MP3" }
     val videoCount = all.count { it.format == "MP4" }
@@ -111,21 +134,29 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
     val q = if (searchOn) query.trim() else ""
     val effOrigin = if (searchOn && !history) originFilter else 0
     val effSite = if (sitesOn) siteFilter else null
-    val searching = q.isNotEmpty() || effOrigin != 0 || effSite != null
+    val searching = q.isNotEmpty() || effOrigin != 0 || effSite != null || activeCategory != "all"
     val sitesPresent = remember(all, sub, history) {
         all.filter { history || (if (sub == 0) it.format == "MP3" else it.format == "MP4") }.map { siteOfItem(it) }.distinct().sorted()
     }
+    val filterPanelAvailable = visibleCategories.isNotEmpty() || (searchOn && !history) || (sitesOn && sitesPresent.size > 1)
 
     // folders of this kind (Media only); a file is either in a folder or in the main list
     val folderList = remember(folders, sub, history) { if (history) emptyList() else folders.filter { it.kind == sub }.sortedBy { it.name.lowercase() } }
     val openFolder = folderList.firstOrNull { it.id == openFolderId }
     val inFolder = remember(folderList) { folderList.flatMap { it.uris }.toSet() }
 
-    val items = remember(all, sub, sortKey, sortAsc, history, q, effOrigin, effSite, groupBySite, sitesOn, folderList, openFolderId, sliders) {
+    val items = remember(all, sub, sortKey, sortAsc, history, q, effOrigin, effSite, activeCategory, groupBySite, sitesOn, folderList, openFolderId, sliders) {
         var list = if (history || sliders) all else all.filter { if (sub == 0) it.format == "MP3" else it.format == "MP4" }
         if (q.isNotEmpty()) list = list.filter { prettyName(it.name).contains(q, ignoreCase = true) || siteOfItem(it).contains(q, ignoreCase = true) }
         if (effOrigin == 1) list = list.filter { !it.isDeviceFile }
         effSite?.let { st -> list = list.filter { siteOfItem(it) == st } }
+        list = when (activeCategory) {
+            "audio" -> list.filter { it.format == "MP3" }
+            "video" -> list.filter { it.format == "MP4" }
+            "youtube" -> list.filter { siteOfItem(it).contains("youtube", ignoreCase = true) }
+            "facebook" -> list.filter { siteOfItem(it).contains("facebook", ignoreCase = true) }
+            else -> list
+        }
         val of = folderList.firstOrNull { it.id == openFolderId }
         list = when {
             of != null -> list.filter { it.uri in of.uris }                          // inside a folder
@@ -167,6 +198,19 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                 Spacer(Modifier.width(8.dp))
                 Text(openFolder.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            // same "Import from device" button as in the Audio / Video tabs: the files go straight into this folder
+            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 2.dp)) {
+                OutlinedButton(
+                    onClick = { importOpen = true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Sym(R.drawable.ic_download, 16.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("Import from device", "استيراد من الجهاز"), fontSize = 13.sp, maxLines = 1)
+                }
+            }
         }
 
         // audio / video that is already on the phone, and folders of this kind
@@ -194,11 +238,11 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
             }
         }
 
-        // search box and filters (Settings -> Behavior)
+        // search and collapsible filters (Settings -> Behavior)
         if (searchOn && all.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 6.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50))
                     .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -218,24 +262,48 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                         Icon(Icons.Filled.Close, contentDescription = tr("Clear", "مسح"), tint = Muted, modifier = Modifier.size(18.dp))
                     }
                 } else Spacer(Modifier.height(32.dp))
+                if (filterPanelAvailable) {
+                    IconButton(
+                        onClick = { filtersExpanded = !filtersExpanded },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_filter_list),
+                            contentDescription = tr("Filters", "عوامل التصفية"),
+                            tint = if (filtersExpanded || activeCategory != "all" || effOrigin != 0 || effSite != null) MaterialTheme.colorScheme.primary else Muted,
+                        )
+                    }
+                }
             }
         }
-        val chipsOn = (searchOn && !history) || (sitesOn && sitesPresent.size > 1)
-        if (chipsOn && all.isNotEmpty()) {
+        if (searchOn && filtersExpanded && filterPanelAvailable && all.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
-                    selected = effOrigin == 0 && effSite == null,
-                    onClick = { originFilter = 0; siteFilter = null },
-                    label = { Text(tr("All", "الكل"), fontSize = 12.sp) },
-                )
+                visibleCategories.forEach { id ->
+                    val label = when (id) {
+                        "audio" -> tr("Audio", "صوت")
+                        "video" -> tr("Video", "فيديو")
+                        "youtube" -> "YouTube"
+                        "facebook" -> "Facebook"
+                        else -> tr("All", "الكل")
+                    }
+                    VvChip(
+                        label,
+                        selected = activeCategory == id,
+                        onClick = {
+                            categoryFilter = id
+                            Prefs.putStr(ctx, categoryPrefKey, id)
+                            if (id == "all") { originFilter = 0; siteFilter = null }
+                        },
+                    )
+                }
                 if (searchOn && !history) {
-                    FilterChip(selected = effOrigin == 1, onClick = { originFilter = if (originFilter == 1) 0 else 1 }, label = { Text(tr("Downloaded", "منزَّل"), fontSize = 12.sp) })
+                    VvChip(tr("Downloaded", "منزَّل"), selected = effOrigin == 1, onClick = { originFilter = if (originFilter == 1) 0 else 1 })
                 }
                 if (sitesOn && sitesPresent.size > 1) sitesPresent.forEach { st ->
-                    FilterChip(selected = effSite == st, onClick = { siteFilter = if (siteFilter == st) null else st }, label = { Text(st, fontSize = 12.sp) })
+                    VvChip(st, selected = effSite == st, onClick = { siteFilter = if (siteFilter == st) null else st })
                 }
             }
         }
@@ -313,17 +381,24 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                             )
                         }
                         DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
-                            listOf(
-                                0 to "☰  " + tr("List view", "عرض قائمة"),
-                                1 to "▦  " + tr("Grid view", "عرض شبكة"),
-                                2 to "≋  " + tr("Sliders (Audio + Video)", "شرائح (صوت + فيديو)"),
-                            ).forEach { (mode, label) ->
+                            (if (history) {
+                                listOf(
+                                    0 to "☰  " + tr("List view", "عرض قائمة"),
+                                    2 to "≋  " + tr("Sliders (Audio + Video)", "شرائح (صوت + فيديو)"),
+                                )
+                            } else {
+                                listOf(
+                                    0 to "☰  " + tr("List view", "عرض قائمة"),
+                                    1 to "▦  " + tr("Grid view", "عرض شبكة"),
+                                    2 to "≋  " + tr("Sliders (Audio + Video)", "شرائح (صوت + فيديو)"),
+                                )
+                            }).forEach { (mode, label) ->
                                 DropdownMenuItem(
                                     text = { Text(label, fontWeight = if (viewMode == mode) FontWeight.Bold else FontWeight.Normal) },
                                     onClick = {
                                         viewMode = mode
-                                        Prefs.putStr(ctx, "media_view", mode.toString())
-                                        Prefs.putBool(ctx, "media_grid", mode == 1)
+                                        Prefs.putStr(ctx, viewPrefKey, mode.toString())
+                                        if (!history) Prefs.putBool(ctx, "media_grid", mode == 1)
                                         if (mode == 2) exitSelect()
                                         viewMenu = false
                                     },
@@ -331,22 +406,59 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                             }
                         }
                     }
-                    if (!sliders) TextButton(onClick = { if (selectMode) exitSelect() else selectMode = true }, contentPadding = tight) {
-                        Text(if (selectMode) tr("Done", "تم") else tr("Select", "تحديد"), maxLines = 1)
-                    }
-                    if (selectMode && !sliders) {
-                        TextButton(onClick = { selected = items.map { it.uri }.toSet() }, contentPadding = tight) {
-                            Text(tr("Select all", "تحديد الكل"), maxLines = 1)
+                    if (history) {
+                        Box {
+                            IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = tr("More options", "خيارات إضافية"))
+                            }
+                            DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                                if (!sliders) DropdownMenuItem(
+                                    text = { Text(if (selectMode) tr("Done", "تم") else tr("Select", "تحديد")) },
+                                    onClick = { if (selectMode) exitSelect() else selectMode = true; moreMenu = false },
+                                )
+                                if (selectMode && !sliders) DropdownMenuItem(
+                                    text = { Text(tr("Select all", "تحديد الكل")) },
+                                    onClick = { selected = items.map { it.uri }.toSet(); moreMenu = false },
+                                )
+                                if (openFolder == null) DropdownMenuItem(
+                                    text = { Text(tr("Clear all", "مسح الكل"), color = Red) },
+                                    onClick = { confirmClear = true; moreMenu = false },
+                                )
+                            }
                         }
-                    } else if (openFolder == null) {
-                        TextButton(onClick = { confirmClear = true }, contentPadding = tight) {
-                            Text(tr("Clear all", "مسح الكل"), maxLines = 1)
+                    } else {
+                        if (!sliders) TextButton(onClick = { if (selectMode) exitSelect() else selectMode = true }, contentPadding = tight) {
+                            Text(if (selectMode) tr("Done", "تم") else tr("Select", "تحديد"), maxLines = 1)
+                        }
+                        if (selectMode && !sliders) {
+                            TextButton(onClick = { selected = items.map { it.uri }.toSet() }, contentPadding = tight) {
+                                Text(tr("Select all", "تحديد الكل"), maxLines = 1)
+                            }
+                        } else if (openFolder == null) {
+                            TextButton(onClick = { confirmClear = true }, contentPadding = tight) {
+                                Text(tr("Clear all", "مسح الكل"), maxLines = 1)
+                            }
                         }
                     }
                 }
             }
 
-            if (sliders) SlidersView(items, vm, Modifier.weight(1f)) else if (grid) LazyVerticalGrid(
+            if (sliders) SlidersView(
+                items = items,
+                vm = vm,
+                modifier = Modifier.weight(1f),
+                onShare = { shareItem = it },
+                onAddPlaylist = if (history) null else ({ addPlaylistItem = it }),
+                onMove = if (history) null else ({ moveItems = listOf(it) }),
+                onVault = if (history) null else ({ vaultItems = listOf(it) }),
+                onLocation = if (history) null else ({ openLocation(ctx, it) }),
+                onRemove = { removeItem = it },
+                onDetails = if (history) ({ item ->
+                    viewMode = 0
+                    Prefs.putStr(ctx, viewPrefKey, "0")
+                    vm.setHistoryExpanded(tabKey(history, item))
+                }) else null,
+            ) else if (grid) LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -375,10 +487,12 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                         HistoryGridCard(
                             item = item, vm = vm, selectMode = selectMode, isSelected = item.uri in selected,
                             showThumb = item.format == "MP4",
+                            source = if (sitesOn) site else null,
                             movable = !history,
                             onToggleSelect = { selected = if (item.uri in selected) selected - item.uri else selected + item.uri },
                             onHoldSelect = { selectMode = true; selected = selected + item.uri; vm.setHistoryExpanded(null) },
                             onShare = { shareItem = item },
+                            onAddPlaylist = if (history) null else ({ addPlaylistItem = item }),
                             onRemove = { removeItem = item },
                             onMove = if (history) null else ({ moveItems = listOf(item) }),
                             onVault = if (history) null else ({ vaultItems = listOf(item) }),
@@ -423,6 +537,7 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
                             onHoldSelect = { selectMode = true; selected = selected + item.uri; vm.setHistoryExpanded(null) },
                             onToggleExpand = { vm.setHistoryExpanded(if (expanded == tabKey(history, item)) null else tabKey(history, item)) },
                             onShare = { shareItem = item },
+                            onAddPlaylist = if (history) null else ({ addPlaylistItem = item }),
                             onRemove = { removeItem = item },
                             onSwipeDelete = { removeItem = item },     // asks first: delete the file or only remove it from the list
                             onMove = if (history) null else ({ moveItems = listOf(item) }),
@@ -522,6 +637,20 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
             onDismiss = { addToPlaylistsOpen = false },
         )
     }
+    addPlaylistItem?.let { item ->
+        AddToPlaylistDialog(
+            entries = listOf(item.toEntry()),
+            onNowPlaying = {
+                val count = vm.addToQueue(listOf(item))
+                toast(
+                    ctx,
+                    if (count > 0) L.t("Added to Now playing", "تمت الإضافة إلى قائمة التشغيل الحالية")
+                    else L.t("Already in Now playing", "موجود بالفعل في قائمة التشغيل الحالية"),
+                )
+            },
+            onDismiss = { addPlaylistItem = null },
+        )
+    }
 
     // ---- folders ----
     if (newFolderOpen) {
@@ -552,8 +681,12 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
     }
     moveItems?.let { list ->
         val uris = list.map { it.uri }.toSet()
+        val kind = list.firstOrNull()?.let { if (it.format == "MP3") 0 else if (it.format == "MP4") 1 else null }
         fun done(target: String?, name: String?) {
-            FolderStore.move(uris, target)
+            if (!FolderStore.move(list, target)) {
+                toast(ctx, L.t("These files can't be moved to that folder.", "لا يمكن نقل هذه الملفات إلى هذا المجلد."))
+                return
+            }
             toast(
                 ctx,
                 if (target == null) L.t("${uris.size} file(s) moved to the main list", "تم نقل ${uris.size} ملف إلى القائمة الرئيسية")
@@ -562,15 +695,20 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
             moveItems = null
             exitSelect()
         }
-        MoveToFolderDialog(
-            count = list.size,
-            kind = sub,
-            folders = folders,
-            current = openFolderId,
-            onPick = { id -> done(id, folders.firstOrNull { it.id == id }?.name) },
-            onNew = { n -> val fo = FolderStore.create(n, sub); done(fo.id, fo.name) },
-            onDismiss = { moveItems = null },
-        )
+        if (kind == null || list.any { (if (it.format == "MP3") 0 else if (it.format == "MP4") 1 else -1) != kind }) {
+            toast(ctx, L.t("Select files of one type to move them into a folder.", "حدّد ملفات من نوع واحد لنقلها إلى مجلد."))
+            moveItems = null
+        } else {
+            MoveToFolderDialog(
+                count = list.size,
+                kind = kind,
+                folders = folders,
+                current = openFolderId,
+                onPick = { id -> done(id, folders.firstOrNull { it.id == id }?.name) },
+                onNew = { n -> val fo = FolderStore.create(n, kind); done(fo.id, fo.name) },
+                onDismiss = { moveItems = null },
+            )
+        }
     }
 
     vaultItems?.let { list -> VaultMoveFlow(list, onDone = { vaultItems = null; exitSelect() }) }
@@ -579,11 +717,18 @@ private fun ItemsTab(vm: DownloaderViewModel, history: Boolean) {
         DeviceImportDialog(
             startAudio = sub == 0,
             exclude = all.map { it.uri }.toSet(),
+            lockedAudio = openFolder?.let { it.kind == 0 },      // inside a folder: only files of the folder's kind
             onDismiss = { importOpen = false },
             onImport = { list ->
-                vm.importDeviceMedia(list)
-                // show what was just imported: the tab of the first file
-                list.firstOrNull()?.let { vm.setHistorySub(if (it.format == "MP3") 0 else 1) }
+                val folderId = openFolder?.id
+                if (folderId != null) {
+                    // inside a folder: import, then put the new files into this folder
+                    vm.importDeviceMedia(list) { FolderStore.move(list, folderId) }
+                } else {
+                    vm.importDeviceMedia(list)
+                    // show what was just imported: the tab of the first file
+                    list.firstOrNull()?.let { vm.setHistorySub(if (it.format == "MP3") 0 else 1) }
+                }
             },
         )
     }
@@ -727,6 +872,7 @@ private fun HistoryRow(
     onHoldSelect: () -> Unit,        // long press: starts select mode with this file ticked
     onToggleExpand: () -> Unit,
     onShare: () -> Unit,
+    onAddPlaylist: (() -> Unit)?,
     onRemove: () -> Unit,
     onSwipeDelete: () -> Unit,
     onMove: (() -> Unit)?,
@@ -746,7 +892,7 @@ private fun HistoryRow(
         else toast(ctx, L.t("File not found. It may have been moved or deleted.", "الملف غير موجود. ربما تم نقله أو حذفه."))
     }
 
-    // swipe right = delete now, swipe left = add to Favorites. The row always springs back; the action runs on release.
+    // Media rows support swipe actions; History rows are read-only to horizontal swipes.
     val swipeDelete by rememberUpdatedState(onSwipeDelete)
     val entry = item.toEntry()
     val swipeFav by rememberUpdatedState<() -> Unit> {
@@ -769,8 +915,8 @@ private fun HistoryRow(
     )
     SwipeToDismissBox(
         state = swipeState,
-        enableDismissFromStartToEnd = !selectMode,
-        enableDismissFromEndToStart = !selectMode,
+        enableDismissFromStartToEnd = compact && !selectMode,
+        enableDismissFromEndToStart = compact && !selectMode,
         backgroundContent = {
             val dir = swipeState.dismissDirection
             val del = dir == SwipeToDismissBoxValue.StartToEnd
@@ -781,8 +927,8 @@ private fun HistoryRow(
                     .padding(horizontal = 20.dp),
                 contentAlignment = if (del) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
-                if (del) Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White)
-                if (fav) Sym(R.drawable.ic_heart, 24.dp, tint = Color.White)
+                if (compact && del) Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White)
+                if (compact && fav) Sym(R.drawable.ic_heart, 24.dp, tint = Color.White)
             }
         },
     ) {
@@ -798,13 +944,29 @@ private fun HistoryRow(
             // ---- the compact line ----
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selectMode) Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
-                if (showThumb) {
-                    VideoThumb(item, Modifier.padding(end = 10.dp).width(80.dp).height(45.dp).clip(RoundedCornerShape(8.dp)))
+                Box(Modifier.padding(end = 10.dp).size(90.dp).clip(RoundedCornerShape(Vv.rSmall))) {
+                    when {
+                        item.format == "MP4" && showThumb -> VideoThumb(item, Modifier.fillMaxSize())
+                        item.format == "MP4" -> Box(
+                            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) { Sym(R.drawable.ic_play, 24.dp, tint = Muted) }
+                        else -> TrackArtImage(item, Modifier.fillMaxSize(), iconSize = 30.dp)
+                    }
+                    if (!selectMode) {
+                        IconButton(
+                            onClick = ::play,
+                            modifier = Modifier.align(Alignment.Center).size(30.dp)
+                                .background(Color.Black.copy(alpha = 0.48f), CircleShape),
+                        ) {
+                            Sym(R.drawable.ic_play, 18.dp, tint = Color.White)
+                        }
+                    }
                 }
                 Column(Modifier.weight(1f).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         prettyName(item.name), fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                        maxLines = if (open) 3 else 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = if (open) 3 else 2, overflow = TextOverflow.Ellipsis,
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (siteBadge != null) {
@@ -813,17 +975,14 @@ private fun HistoryRow(
                             }
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(
-                            "${if (item.isDeviceFile) item.name.substringAfterLast('.', item.format).uppercase() else item.format} • $q • ${formatSize(item.sizeBytes)} • ${shortDate.format(item.timeMillis)}",
-                            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Text("${if (item.isDeviceFile) item.name.substringAfterLast('.', item.format).uppercase() else item.format} • $q",
+                            color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    Text("${siteBadge ?: siteOfItem(item)} • ${formatSize(item.sizeBytes)} • ${shortDate.format(item.timeMillis)}",
+                        color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (!selectMode) {
                     HeartButton(item.toEntry(), 36.dp)
-                    IconButton(onClick = { play() }) {
-                        Sym(R.drawable.ic_play, 24.dp, tint = MaterialTheme.colorScheme.primary)
-                    }
                     // the standard "More options" three-dot menu
                     var menu by remember { mutableStateOf(false) }
                     Box {
@@ -835,6 +994,11 @@ private fun HistoryRow(
                                 text = { Text(tr("Share", "مشاركة")) },
                                 leadingIcon = { Sym(R.drawable.ic_share, 20.dp) },
                                 onClick = { menu = false; onShare() },
+                            )
+                            if (onAddPlaylist != null) DropdownMenuItem(
+                                text = { Text(tr("Add to playlist", "إضافة لقائمة")) },
+                                leadingIcon = { Sym(R.drawable.ic_queue_music, 20.dp) },
+                                onClick = { menu = false; onAddPlaylist() },
                             )
                             if (onMove != null) DropdownMenuItem(
                                 text = { Text(tr("Move to folder", "نقل إلى مجلد")) },
@@ -856,7 +1020,7 @@ private fun HistoryRow(
                                 leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Red, modifier = Modifier.size(20.dp)) },
                                 onClick = { menu = false; onRemove() },
                             )
-                            DropdownMenuItem(
+                            if (!compact) DropdownMenuItem(
                                 text = { Text(if (open) tr("Hide details", "إخفاء التفاصيل") else tr("Details", "التفاصيل")) },
                                 leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = { menu = false; onToggleExpand() },
@@ -1075,10 +1239,12 @@ private fun HistoryGridCard(
     selectMode: Boolean,
     isSelected: Boolean,
     showThumb: Boolean,
+    source: String?,
     movable: Boolean,
     onToggleSelect: () -> Unit,
     onHoldSelect: () -> Unit,
     onShare: () -> Unit,
+    onAddPlaylist: (() -> Unit)?,
     onRemove: () -> Unit,
     onMove: (() -> Unit)?,
     onVault: (() -> Unit)?,
@@ -1100,16 +1266,21 @@ private fun HistoryGridCard(
         ),
     ) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box {
-                if (showThumb) VideoThumb(item, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
-                else Box(
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) { Sym(R.drawable.ic_play, 28.dp, tint = Muted) }
+            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Vv.rSmall))) {
+                when {
+                    item.format == "MP4" && showThumb -> VideoThumb(item, Modifier.fillMaxSize())
+                    item.format == "MP4" -> Box(
+                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) { Sym(R.drawable.ic_play, 24.dp, tint = Muted) }
+                    else -> TrackArtImage(item, Modifier.fillMaxSize(), iconSize = 30.dp)
+                }
                 if (selectMode) Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.align(Alignment.TopStart))
             }
-            Text(prettyName(item.name), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("$q • ${formatSize(item.sizeBytes)}", color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(prettyName(item.name), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(source, item.format, q).joinToString(" • "), color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${formatSize(item.sizeBytes)} • ${SimpleDateFormat("MMM d", Locale.getDefault()).format(item.timeMillis)}",
+                color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!selectMode) Row(verticalAlignment = Alignment.CenterVertically) {
                 HeartButton(item.toEntry(), 34.dp)
                 Spacer(Modifier.weight(1f))
@@ -1118,6 +1289,11 @@ private fun HistoryGridCard(
                     IconButton(onClick = { menu = true }, modifier = Modifier.size(34.dp)) { Sym(R.drawable.ic_more, 20.dp, tint = Muted) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(tr("Share", "مشاركة")) }, leadingIcon = { Sym(R.drawable.ic_share, 20.dp) }, onClick = { menu = false; onShare() })
+                        if (onAddPlaylist != null) DropdownMenuItem(
+                            text = { Text(tr("Add to playlist", "إضافة لقائمة")) },
+                            leadingIcon = { Sym(R.drawable.ic_queue_music, 20.dp) },
+                            onClick = { menu = false; onAddPlaylist() },
+                        )
                         if (onMove != null) DropdownMenuItem(text = { Text(tr("Move to folder", "نقل إلى مجلد")) }, leadingIcon = { Sym(R.drawable.ic_folder, 20.dp) }, onClick = { menu = false; onMove() })
                         if (onVault != null) DropdownMenuItem(text = { Text(tr("Move to vault", "نقل إلى الخزنة")) }, leadingIcon = { Sym(R.drawable.ic_lock, 20.dp) }, onClick = { menu = false; onVault() })
                         if (movable) DropdownMenuItem(text = { Text(tr("File Location On Device", "موقع الملف على الجهاز")) }, leadingIcon = { Sym(R.drawable.ic_location, 20.dp) }, onClick = { menu = false; openLocation(ctx, item) })
@@ -1138,7 +1314,7 @@ private fun HistoryGridCard(
 private fun VideoThumb(item: HistoryItem, modifier: Modifier) {
     val ctx = LocalContext.current
     val bmp by produceState<Bitmap?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) { VideoThumbs.load(ctx, item.uri) }
+        value = VideoThumbs.loadQueued(ctx, item.uri)
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         val b = bmp
@@ -1155,7 +1331,67 @@ private fun VideoThumb(item: HistoryItem, modifier: Modifier) {
  * VV dashboard. Tapping a card plays it (a row plays on as a queue).
  */
 @Composable
-private fun SlidersView(items: List<HistoryItem>, vm: DownloaderViewModel, modifier: Modifier) {
+private fun SliderItemMenu(
+    item: HistoryItem,
+    dismiss: () -> Unit,
+    onShare: (HistoryItem) -> Unit,
+    onAddPlaylist: ((HistoryItem) -> Unit)?,
+    onMove: ((HistoryItem) -> Unit)?,
+    onVault: ((HistoryItem) -> Unit)?,
+    onLocation: ((HistoryItem) -> Unit)?,
+    onRemove: (HistoryItem) -> Unit,
+    onDetails: ((HistoryItem) -> Unit)?,
+) {
+    DropdownMenuItem(
+        text = { Text(tr("Share", "مشاركة")) },
+        leadingIcon = { Sym(R.drawable.ic_share, 20.dp) },
+        onClick = { dismiss(); onShare(item) },
+    )
+    if (onAddPlaylist != null) DropdownMenuItem(
+        text = { Text(tr("Add to playlist", "إضافة لقائمة")) },
+        leadingIcon = { Sym(R.drawable.ic_queue_music, 20.dp) },
+        onClick = { dismiss(); onAddPlaylist(item) },
+    )
+    if (onMove != null) DropdownMenuItem(
+        text = { Text(tr("Move to folder", "نقل إلى مجلد")) },
+        leadingIcon = { Sym(R.drawable.ic_folder, 20.dp) },
+        onClick = { dismiss(); onMove(item) },
+    )
+    if (onVault != null) DropdownMenuItem(
+        text = { Text(tr("Move to vault", "نقل إلى الخزنة")) },
+        leadingIcon = { Sym(R.drawable.ic_lock, 20.dp) },
+        onClick = { dismiss(); onVault(item) },
+    )
+    if (onLocation != null) DropdownMenuItem(
+        text = { Text(tr("File Location On Device", "موقع الملف على الجهاز")) },
+        leadingIcon = { Sym(R.drawable.ic_location, 20.dp) },
+        onClick = { dismiss(); onLocation(item) },
+    )
+    DropdownMenuItem(
+        text = { Text(tr("Delete", "حذف"), color = Red) },
+        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Red, modifier = Modifier.size(20.dp)) },
+        onClick = { dismiss(); onRemove(item) },
+    )
+    if (onDetails != null) DropdownMenuItem(
+        text = { Text(tr("Details", "التفاصيل")) },
+        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(20.dp)) },
+        onClick = { dismiss(); onDetails(item) },
+    )
+}
+
+@Composable
+private fun SlidersView(
+    items: List<HistoryItem>,
+    vm: DownloaderViewModel,
+    modifier: Modifier,
+    onShare: (HistoryItem) -> Unit,
+    onAddPlaylist: ((HistoryItem) -> Unit)?,
+    onMove: ((HistoryItem) -> Unit)?,
+    onVault: ((HistoryItem) -> Unit)?,
+    onLocation: ((HistoryItem) -> Unit)?,
+    onRemove: (HistoryItem) -> Unit,
+    onDetails: ((HistoryItem) -> Unit)?,
+) {
     val ctx = LocalContext.current
     val audio = remember(items) { items.filter { it.format == "MP3" } }
     val video = remember(items) { items.filter { it.format == "MP4" } }
@@ -1177,7 +1413,14 @@ private fun SlidersView(items: List<HistoryItem>, vm: DownloaderViewModel, modif
                 VvSectionHeader(tr("Audio", "صوت") + " (${audio.size})", modifier = Modifier.padding(horizontal = 24.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(Vv.md)) {
                     itemsIndexed(audio, key = { _, m -> "a:" + rowKey(m) }) { i, m ->
-                        MediaCard(m, subtitle = formatSize(m.sizeBytes)) { playFrom(audio, i) }
+                        MediaCard(
+                            m,
+                            subtitle = formatSize(m.sizeBytes),
+                            onClick = { playFrom(audio, i) },
+                            menuContent = { dismiss ->
+                                SliderItemMenu(m, dismiss, onShare, onAddPlaylist, onMove, onVault, onLocation, onRemove, onDetails)
+                            },
+                        )
                     }
                 }
             }
@@ -1187,7 +1430,14 @@ private fun SlidersView(items: List<HistoryItem>, vm: DownloaderViewModel, modif
                 VvSectionHeader(tr("Video", "فيديو") + " (${video.size})", modifier = Modifier.padding(horizontal = 24.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(Vv.md)) {
                     itemsIndexed(video, key = { _, m -> "v:" + rowKey(m) }) { i, m ->
-                        MediaCard(m, subtitle = formatSize(m.sizeBytes)) { playFrom(video, i) }
+                        MediaCard(
+                            m,
+                            subtitle = formatSize(m.sizeBytes),
+                            onClick = { playFrom(video, i) },
+                            menuContent = { dismiss ->
+                                SliderItemMenu(m, dismiss, onShare, onAddPlaylist, onMove, onVault, onLocation, onRemove, onDetails)
+                            },
+                        )
                     }
                 }
             }

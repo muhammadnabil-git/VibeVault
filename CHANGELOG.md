@@ -1,3 +1,40 @@
+# 7.7.4
+
+## Player, recommendations, and browser
+- Improved player lyrics routing, recommendation actions, live captions, Kalimat page appearance, and fullscreen video sizing.
+- Video recommendations: the "External YouTube app" option was removed from Settings → Behavior and from the Home ⋮ menu. A previously saved external choice now opens in the Internal App Browser.
+- Internal browser: YouTube (and other video sites) now fill the screen width edge to edge in normal mode (viewport locked, no zoom-out gaps, page re-measured after rotation / layout changes), the page is only loaded once the browser has its real size, and fullscreen is hardened (either landscape side, no grey poster flash, edge-to-edge under cut-outs, player re-fitted when fullscreen ends).
+- Internal browser: the video player now stays full width and 16:9 in every state (including when the YouTube description / comments panel is open), so no black bars appear beside the picture.
+- The app displays Build 121; Android uses versionCode 1021 so it can update installations from versionCode 1020.
+
+versionName 7.7.4 (versionCode 1021; displayed build 121). applicationId unchanged (com.example.ytsaver).
+
+---
+
+# 7.7.3
+
+## Updates
+- Reworked Search result cards, the radio design, and live-picture controls.
+- Added per-page watermarks, the refreshed in-app VibeVault logo, and an adjustable compact mini player.
+- Added MP3 download shortcuts for music search results and improved fullscreen video rotation.
+- Increased favorite audio artwork size.
+
+versionName 7.7.3 (versionCode 102). applicationId unchanged (com.example.ytsaver).
+
+---
+
+# 7.7.2
+
+## History, Media, and recommendations
+- History and Media keep independent view modes; History opens in List and Media opens in Sliders.
+- Search categories can be opened from a compact filter control and configured independently for each page.
+- Added related YouTube music and video recommendations to Home, and made Home/Media library shortcuts configurable.
+- Updated the mini player, radio frequency scale, global component shapes, and app labels.
+- About now credits SunEye-Soft and labels the release details; removed the Send email button.
+
+versionName 7.7.2 (versionCode 101). applicationId unchanged.
+
+
 # 7.7.1
 
 ## Navigation

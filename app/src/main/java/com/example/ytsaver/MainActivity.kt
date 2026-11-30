@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
@@ -38,8 +40,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -50,7 +55,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         LiveWallpaper.init(applicationContext)
         SearchEngines.init(applicationContext)
-        handleIntent(intent)
+        handleIntent(intent, coldStart = true)
         setContent {
             val ar by vm.ar.collectAsStateWithLifecycle()
             val light by vm.lightMode.collectAsStateWithLifecycle()
@@ -58,11 +63,26 @@ class MainActivity : ComponentActivity() {
             val liveBg by vm.liveBackground.collectAsStateWithLifecycle()
             val job by vm.state.collectAsStateWithLifecycle()
             val playing by PlayerHolder.playing.collectAsStateWithLifecycle()
+            val videoPlaying by PlayerHolder.videoPlaying.collectAsStateWithLifecycle()
+            val rootView = LocalView.current
+            SideEffect { rootView.keepScreenOn = videoPlaying }
+            DisposableEffect(rootView) {
+                onDispose { rootView.keepScreenOn = false }
+            }
             CompositionLocalProvider(
                 LocalAr provides ar,
                 LocalLayoutDirection provides if (ar) LayoutDirection.Rtl else LayoutDirection.Ltr,
             ) {
-                MaterialTheme(colorScheme = animatedScheme(if (themeId == THEME_WALLPAPER) wallpaperScheme(light) else schemeFor(themeId, light))) {
+                MaterialTheme(
+                    colorScheme = animatedScheme(if (themeId == THEME_WALLPAPER) wallpaperScheme(light) else schemeFor(themeId, light)),
+                    shapes = Shapes(
+                        extraSmall = RoundedCornerShape(10.dp),
+                        small = RoundedCornerShape(14.dp),
+                        medium = RoundedCornerShape(18.dp),
+                        large = RoundedCornerShape(24.dp),
+                        extraLarge = RoundedCornerShape(30.dp),
+                    ),
+                ) {
                     SystemBarsEffect(light)
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         Box(Modifier.fillMaxSize()) {
@@ -83,7 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIntent(intent)
+        handleIntent(intent, coldStart = false)
     }
 
     override fun onStart() {
@@ -99,7 +119,50 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Tapping the "download complete" notification opens the History tab (and the file details for groups). */
-    private fun handleIntent(i: Intent?) {
+    private fun handleIntent(i: Intent?, coldStart: Boolean) {
+        val authLink = i?.dataString?.takeIf {
+            i?.data?.host == "mediasaver-c3ee7.firebaseapp.com" &&
+                i?.data?.path?.startsWith("/__/auth/links") == true
+        }
+        if (!authLink.isNullOrBlank()) {
+            i.data = null
+            lifecycleScope.launch {
+                try {
+                    when (VaultRecovery.completeEmailLink(applicationContext, authLink)) {
+                        RecoveryLinkPurpose.SETUP -> {
+                            val hasPin = VaultStore.hasPin(applicationContext)
+                            if (!hasPin) {
+                                if (coldStart) {
+                                    VaultStore.screenOpen.value = true
+                                    vm.openSettings()
+                                }
+                                android.widget.Toast.makeText(
+                                    this@MainActivity,
+                                    L.t("Recovery email verified. Set your vault PIN.", "تم تأكيد بريد الاسترداد. عيّن رمز الخزنة."),
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                        RecoveryLinkPurpose.RESET -> {
+                            VaultStore.authorizePinReset()
+                            vm.openSettings()
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                L.t("Recovery email verified. Choose a new vault PIN.", "تم تأكيد بريد الاسترداد. اختر رمزًا جديدًا للخزنة."),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        null -> Unit
+                    }
+                } catch (e: Exception) {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        e.message ?: "The recovery link could not be verified.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
         if (i != null && i.getBooleanExtra(EXTRA_BT_OPEN, false)) {
             // started by a Bluetooth device connecting: show the player as soon as the first track is ready
             vm.requestOpenPlayerWhenReady()
@@ -156,6 +219,7 @@ private fun SystemBarsEffect(light: Boolean) {
 @Composable
 fun App(vm: DownloaderViewModel) {
     val ctx = LocalContext.current
+    var compactMiniPlayer by remember { mutableStateOf(Prefs.bool(ctx, "mini_player_compact", true)) }
     val tab by vm.tab.collectAsStateWithLifecycle()
     val playerOpen by vm.playerOpen.collectAsStateWithLifecycle()
     val notes by vm.notifications.collectAsStateWithLifecycle()
@@ -191,24 +255,63 @@ fun App(vm: DownloaderViewModel) {
     val permSetup by vm.permSetup.collectAsStateWithLifecycle()
     if (permSetup != 0) PermissionSetupDialog(review = permSetup == 2, onFinish = vm::closePermissionSetup)
 
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+    Column(
+        Modifier.fillMaxSize().then(
+            if (playerOpen) Modifier else Modifier.systemBarsPadding(),
+        ),
+    ) {
         if (playerOpen) {
             PlayerScreen(vm, onClose = vm::closePlayer)
         } else if (browserUrl != null) {
-            BrowserScreen(vm, browserUrl.orEmpty(), onClose = vm::closeBrowser)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                BrowserScreen(vm, browserUrl.orEmpty(), onClose = vm::closeBrowser)
+                if (queue.isNotEmpty() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            if (queue.isNotEmpty() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (radioOpen) {
-            RadioScreen(vm, onClose = vm::closeRadio)
-            if (queue.isNotEmpty() && !Radio.isRadioPlaying()) MiniPlayer(onOpen = vm::openPlayer, onStop = vm::stopPlayback)
+            Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(1, vm)) {
+                RadioScreen(vm, onClose = vm::closeRadio)
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (detectorOpen) {
-            DetectorScreen(vm, onClose = vm::closeDetector)
+            Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(0, vm)) {
+                DetectorScreen(vm, onClose = vm::closeDetector)
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (settingsOpen) {
-            SettingsScreen(vm, onClose = vm::closeSettings)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                SettingsScreen(
+                    vm,
+                    onClose = vm::closeSettings,
+                    onCompactMiniPlayerChanged = { compactMiniPlayer = it },
+                )
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
         } else if (favoritesOpen || playlistsOpen) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (favoritesOpen) FavoritesScreen(vm, onClose = vm::closeFavorites)
-                else PlaylistsScreen(vm, onClose = vm::closePlaylists)
+                if (favoritesOpen) {
+                    FavoritesScreen(vm, onClose = vm::closeFavorites)
+                } else {
+                    Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(vm)) {
+                        PlaylistsScreen(vm, onClose = vm::closePlaylists)
+                    }
+                }
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
             }
-            if (queue.isNotEmpty()) MiniPlayer(onOpen = vm::openPlayer, onStop = vm::stopPlayback)
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
             BottomTabs(favoritesOpen, playlistsOpen, vm)
         } else if (tab == 4) {
             // ---- VV = the one main screen: header + dashboard. Search / Download / Media / History open from it.
@@ -240,6 +343,12 @@ fun App(vm: DownloaderViewModel) {
                     IconButton(onClick = vm::openRadio, modifier = Modifier.size(34.dp)) {
                         Sym(R.drawable.ic_radio, 22.dp, tint = MaterialTheme.colorScheme.onSurface)
                     }
+                    IconButton(onClick = vm::openFavorites, modifier = Modifier.size(34.dp)) {
+                        Sym(R.drawable.ic_heart_outline, 22.dp, tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    IconButton(onClick = vm::openPlaylists, modifier = Modifier.size(34.dp)) {
+                        Sym(R.drawable.ic_queue_music, 22.dp, tint = MaterialTheme.colorScheme.onSurface)
+                    }
                     IconButton(onClick = vm::openNotifications, modifier = Modifier.size(34.dp)) {
                         val unread = notes.count { !it.read }
                         BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) {
@@ -253,14 +362,14 @@ fun App(vm: DownloaderViewModel) {
             }
             HorizontalDivider(color = Muted.copy(alpha = 0.25f))
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LogoWatermark()
                 HomeTab(vm)
+                if (queue.isNotEmpty() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
-            if (queue.isNotEmpty()) {
-                MiniPlayer(onOpen = vm::openPlayer, onStop = vm::stopPlayback)
-            }
-            BottomTabs(false, false, vm)
+            if (queue.isNotEmpty() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (Prefs.showHomeLibraryTabs(ctx)) BottomTabs(false, false, vm)
         } else {
             // ---- a page opened from VV: its own window with a back arrow; Back (button or gesture) returns to VV
             BackHandler { vm.setTab(4) }
@@ -296,19 +405,33 @@ fun App(vm: DownloaderViewModel) {
                 }
             }
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                LogoWatermark()
+            val swipePage = when (tab) {
+                1 -> 2
+                2 -> 3
+                3 -> 4
+                else -> null
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().then(if (swipePage == null) Modifier else Modifier.mainPagesSwipe(swipePage, vm))) {
                 when (tab) {
-                    0 -> FeedTab(vm)
+                    1 -> PageWatermark(R.drawable.watermark_downloader)
+                    2 -> PageWatermark(R.drawable.watermark_headphones)
+                    3 -> PageWatermark(R.drawable.watermark_history)
+                }
+                when (tab) {
+                    0 -> Box(Modifier.fillMaxSize().returnHomeOnHorizontalSwipe(vm)) {
+                        FeedTab(vm, onBackToHome = { vm.setTab(4) })
+                    }
                     1 -> DownloadTab(vm)
                     2 -> MediaTab(vm)
                     else -> HistoryTab(vm)
                 }
+                if (queue.isNotEmpty() && !Radio.isRadioPlaying() && !compactMiniPlayer) {
+                    MiniPlayer(vm::openPlayer, vm::stopPlayback, compacted = false, modifier = Modifier.align(Alignment.BottomCenter))
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
-            if (queue.isNotEmpty()) {
-                MiniPlayer(onOpen = vm::openPlayer, onStop = vm::stopPlayback)
-            }
+            if (queue.isNotEmpty() && !Radio.isRadioPlaying() && compactMiniPlayer) MiniPlayer(vm::openPlayer, vm::stopPlayback)
+            if (tab == 2 && Prefs.showMediaLibraryTabs(ctx)) BottomTabs(false, false, vm)
         }
     }
 
@@ -455,5 +578,50 @@ private fun RowScope.BottomTab(selected: Boolean, label: String, onClick: () -> 
     ) {
         icon(color)
         Text(label, color = color, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+private fun Modifier.mainPagesSwipe(page: Int, vm: DownloaderViewModel): Modifier = pointerInput(page) {
+    var drag = 0f
+    val threshold = 72.dp.toPx()
+    detectHorizontalDragGestures(
+        onHorizontalDrag = { _, amount -> drag += amount },
+        onDragEnd = {
+            if (abs(drag) >= threshold) {
+                val destination = page + if (drag < 0f) 1 else -1
+                if (destination in 0..4) openMainSwipePage(vm, destination)
+            }
+            drag = 0f
+        },
+        onDragCancel = { drag = 0f },
+    )
+}
+
+private fun Modifier.returnHomeOnHorizontalSwipe(vm: DownloaderViewModel): Modifier = pointerInput(vm) {
+    var drag = 0f
+    val threshold = 72.dp.toPx()
+    detectHorizontalDragGestures(
+        onHorizontalDrag = { _, amount -> drag += amount },
+        onDragEnd = {
+            if (abs(drag) >= threshold) {
+                vm.closeFavorites()
+                vm.closePlaylists()
+                vm.setTab(4)
+            }
+            drag = 0f
+        },
+        onDragCancel = { drag = 0f },
+    )
+}
+
+private fun openMainSwipePage(vm: DownloaderViewModel, page: Int) {
+    vm.closeDetector()
+    vm.closeRadio()
+    when (page) {
+        0 -> { vm.setTab(4); vm.openDetector() }
+        1 -> { vm.setTab(4); vm.openRadio() }
+        2 -> vm.setTab(1)
+        3 -> vm.setTab(2)
+        4 -> vm.setTab(3)
     }
 }

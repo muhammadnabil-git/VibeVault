@@ -12,7 +12,23 @@ const val MAX_SHORTCUTS = 5
 
 /** Search tab: how many results each website returns at first (Settings → Behavior); "Show more" adds this many again. */
 val SEARCH_LIMITS = listOf(10, 15, 25, 50)
-const val DEFAULT_SEARCH_LIMIT = 15
+const val DEFAULT_SEARCH_LIMIT = 10
+
+enum class RecommendationVideoPlayer(val value: String) {
+    INTERNAL_BROWSER("internal_browser"),
+    INTERNAL_PLAYER("internal_player");
+
+    companion object {
+        /** Unknown or retired values (e.g. the removed "external_youtube") fall back to the internal browser. */
+        fun fromValue(value: String?): RecommendationVideoPlayer =
+            values().firstOrNull { it.value == value } ?: INTERNAL_BROWSER
+    }
+}
+
+fun recommendationVideoPlayerLabel(player: RecommendationVideoPlayer): String = when (player) {
+    RecommendationVideoPlayer.INTERNAL_BROWSER -> L.t("Internal App Browser", "متصفح التطبيق الداخلي")
+    RecommendationVideoPlayer.INTERNAL_PLAYER -> L.t("Internal App Player", "مشغّل التطبيق الداخلي")
+}
 
 /** The built-in websites of the Search tab. */
 val FACTORY_SHORTCUTS = listOf(
@@ -148,6 +164,24 @@ object Prefs {
     fun historyThumbs(ctx: Context) = sp(ctx).getBoolean("history_thumbs", true)
     fun setHistoryThumbs(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("history_thumbs", v).apply()
 
+    /** Media and History category filters are independently configurable from Settings → Behavior. */
+    fun categoryFilter(ctx: Context, history: Boolean, id: String): Boolean =
+        sp(ctx).getBoolean("${if (history) "history" else "media"}_filter_$id", true)
+    fun setCategoryFilter(ctx: Context, history: Boolean, id: String, enabled: Boolean) =
+        sp(ctx).edit().putBoolean("${if (history) "history" else "media"}_filter_$id", enabled).apply()
+
+    fun showHomeLibraryTabs(ctx: Context) = sp(ctx).getBoolean("home_library_tabs", true)
+    fun setShowHomeLibraryTabs(ctx: Context, enabled: Boolean) = sp(ctx).edit().putBoolean("home_library_tabs", enabled).apply()
+    fun showMediaLibraryTabs(ctx: Context) = sp(ctx).getBoolean("media_library_tabs", true)
+    fun setShowMediaLibraryTabs(ctx: Context, enabled: Boolean) = sp(ctx).edit().putBoolean("media_library_tabs", enabled).apply()
+    fun homeRecommendations(ctx: Context, kind: String) = sp(ctx).getBoolean("home_recommendations_$kind", true)
+    fun setHomeRecommendations(ctx: Context, kind: String, enabled: Boolean) =
+        sp(ctx).edit().putBoolean("home_recommendations_$kind", enabled).apply()
+    fun recommendationVideoPlayer(ctx: Context): RecommendationVideoPlayer =
+        RecommendationVideoPlayer.fromValue(sp(ctx).getString("recommendation_video_player", null))
+    fun setRecommendationVideoPlayer(ctx: Context, player: RecommendationVideoPlayer) =
+        sp(ctx).edit().putString("recommendation_video_player", player.value).apply()
+
     // ---- v7.1 switches (Settings -> Behavior) ----
     fun resumePlayback(ctx: Context) = sp(ctx).getBoolean("resume_playback", true)
     fun setResumePlayback(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("resume_playback", v).apply()
@@ -200,9 +234,4 @@ object Prefs {
     fun searchLimit(ctx: Context): Int =
         sp(ctx).getInt("search_limit", DEFAULT_SEARCH_LIMIT).let { if (it in SEARCH_LIMITS) it else DEFAULT_SEARCH_LIMIT }
     fun setSearchLimit(ctx: Context, v: Int) = sp(ctx).edit().putInt("search_limit", if (v in SEARCH_LIMITS) v else DEFAULT_SEARCH_LIMIT).apply()
-
-    // ---- the in-app browser remembers mobile / desktop per website: -1 = not chosen, 0 = mobile, 1 = desktop ----
-    fun siteMode(ctx: Context, host: String): Int = sp(ctx).getInt("site_mode_$host", -1)
-    fun setSiteMode(ctx: Context, host: String, desktop: Boolean) =
-        sp(ctx).edit().putInt("site_mode_$host", if (desktop) 1 else 0).apply()
 }

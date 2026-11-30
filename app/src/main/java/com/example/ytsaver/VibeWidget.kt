@@ -16,7 +16,7 @@ const val EXTRA_VV_OPEN = "vv_open"
  *  - [VibeWidget]        wide bar (4x1): logo, what is playing, previous / play-pause / next
  *  - [VibeWidgetSquare]  square card (2x2): big title with the controls under it
  *  - [VibeWidgetRound]   round button (1x1): tap = play / pause
- *  - [VibeWidgetQuick]   wide dashboard (4x2): now playing + shortcuts to Identify, Radio, Search, Media and History
+ *  - [VibeWidgetQuick]   wide dashboard (4x2): now playing + shortcuts to Radar, Radio, Search, Media and History
  * The buttons only control the player that already exists; if the app is not running there is nothing to control, so a
  * tap just opens the app (Android does not allow starting audio from a widget in the background).
  */
@@ -64,7 +64,7 @@ class VibeWidget : BaseVibeWidget() {
             return PendingIntent.getActivity(ctx, ("open:" + page).hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
 
-        private class Now(val title: String, val subtitle: String, val playing: Boolean, val idle: Boolean)
+        private class Now(val title: String, val subtitle: String, val playing: Boolean, val idle: Boolean, val radio: Boolean)
 
         private fun now(app: Context): Now {
             val p = PlayerHolder.peek()
@@ -73,7 +73,14 @@ class VibeWidget : BaseVibeWidget() {
             return Now(
                 title = cur?.let { prettyName(it.name) } ?: app.getString(R.string.widget_idle_title),
                 subtitle = if (cur == null) app.getString(R.string.widget_idle_subtitle) else (if (playing) L.t("Playing", "قيد التشغيل") else L.t("Paused", "متوقف مؤقتًا")),
-                playing = playing, idle = cur == null,
+                playing = playing, idle = cur == null, radio = cur?.location == "radio",
+            )
+        }
+
+        private fun wireLogo(rv: RemoteViews, n: Now) {
+            rv.setImageViewResource(
+                R.id.widget_logo,
+                if (n.radio) R.drawable.radio_widget_logo else R.drawable.vv_concept_icon,
             )
         }
 
@@ -103,6 +110,7 @@ class VibeWidget : BaseVibeWidget() {
                 val rv = RemoteViews(app.packageName, R.layout.widget_player)
                 rv.setTextViewText(R.id.widget_title, n.title)
                 rv.setTextViewText(R.id.widget_subtitle, n.subtitle)
+                wireLogo(rv, n)
                 wireControls(rv, app, VibeWidget::class.java, n, true)
                 rv.setOnClickPendingIntent(R.id.widget_root, open(app, null))
                 rv.setOnClickPendingIntent(R.id.widget_logo, open(app, null))
@@ -111,12 +119,14 @@ class VibeWidget : BaseVibeWidget() {
             if (square.isNotEmpty()) {
                 val rv = RemoteViews(app.packageName, R.layout.widget_square)
                 rv.setTextViewText(R.id.widget_title, if (n.idle) n.title + "\n" + n.subtitle else n.title)
+                wireLogo(rv, n)
                 wireControls(rv, app, VibeWidgetSquare::class.java, n, true)
                 rv.setOnClickPendingIntent(R.id.widget_root, open(app, null))
                 mgr.updateAppWidget(square, rv)
             }
             if (round.isNotEmpty()) {
                 val rv = RemoteViews(app.packageName, R.layout.widget_round)
+                wireLogo(rv, n)
                 wireControls(rv, app, VibeWidgetRound::class.java, n, false)
                 rv.setOnClickPendingIntent(R.id.widget_root, control(app, VibeWidgetRound::class.java, ACTION_PLAY_PAUSE))
                 mgr.updateAppWidget(round, rv)
@@ -125,9 +135,10 @@ class VibeWidget : BaseVibeWidget() {
                 val rv = RemoteViews(app.packageName, R.layout.widget_quick)
                 rv.setTextViewText(R.id.widget_title, n.title)
                 rv.setTextViewText(R.id.widget_subtitle, n.subtitle)
+                wireLogo(rv, n)
                 wireControls(rv, app, VibeWidgetQuick::class.java, n, true)
                 rv.setOnClickPendingIntent(R.id.widget_logo, open(app, null))
-                rv.setOnClickPendingIntent(R.id.q_identify, open(app, "identify"))
+                rv.setOnClickPendingIntent(R.id.q_radar, open(app, "identify"))
                 rv.setOnClickPendingIntent(R.id.q_radio, open(app, "radio"))
                 rv.setOnClickPendingIntent(R.id.q_search, open(app, "search"))
                 rv.setOnClickPendingIntent(R.id.q_media, open(app, "media"))

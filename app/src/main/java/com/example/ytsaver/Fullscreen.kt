@@ -3,6 +3,8 @@ package com.example.ytsaver
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
@@ -24,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 
 /**
@@ -45,7 +48,8 @@ class FullscreenOrientation(private val activity: Activity?) {
             wasPortrait = act.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
             active = true
         }
-        // sensor landscape: either landscape side works, the picture never turns upside down by mistake
+        // Force landscape even when the device's auto-rotate setting is off. Either landscape side is allowed, so the
+        // picture flips the right way up when the phone is turned the other way (a fixed side showed it upside down).
         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
@@ -73,6 +77,7 @@ class FullscreenOrientation(private val activity: Activity?) {
 @Composable
 fun FullscreenVideoDialog(player: Player, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    val snapshot = rememberSnapshot(player)
     val orient = remember(ctx) { FullscreenOrientation(ctx.findActivity()) }
     DisposableEffect(Unit) {
         orient.enter()
@@ -85,24 +90,59 @@ fun FullscreenVideoDialog(player: Player, onDismiss: () -> Unit) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         DisposableEffect(window) {
             if (window != null) {
+                window.setLayout(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
                 WindowCompat.setDecorFitsSystemWindows(window, false)
                 val c = WindowCompat.getInsetsController(window, window.decorView)
                 c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 c.hide(WindowInsetsCompat.Type.systemBars())
-                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)    // no sleep while watching fullscreen
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+            }
+            onDispose {
+                if (window != null) {
+                    val c = WindowCompat.getInsetsController(window, window.decorView)
+                    c.show(WindowInsetsCompat.Type.systemBars())
+                    WindowCompat.setDecorFitsSystemWindows(window, true)
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        window.attributes = window.attributes.apply {
+                            layoutInDisplayCutoutMode =
+                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        }
+                    }
+                }
+            }
+        }
+        DisposableEffect(window, snapshot.isPlaying) {
+            if (window != null) {
+                if (snapshot.isPlaying) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
             onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { c ->
-                    PlayerView(c).apply {
+                    (android.view.LayoutInflater.from(c)
+                        .inflate(R.layout.preview_player_view, null) as PlayerView).apply {
                         this.player = player
                         useController = true
-                        keepScreenOn = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        keepScreenOn = snapshot.isPlaying
                         setFullscreenButtonClickListener { onDismiss() }
                     }
                 },
+                update = { it.keepScreenOn = snapshot.isPlaying },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )

@@ -51,6 +51,7 @@ object PlaylistPlayer {
         job = scope.launch {
             var first = true
             var skipped = 0
+            var offline = false
             for (e in ordered) {
                 val item = try {
                     resolve(app, e)
@@ -59,7 +60,11 @@ object PlaylistPlayer {
                 } catch (_: Exception) {
                     null
                 }
-                if (item == null) { skipped++; continue }
+                if (item == null) {
+                    if (e.pageUrl.startsWith("http") && !hasInternetConnection(app)) offline = true
+                    skipped++
+                    continue
+                }
                 withContext(Dispatchers.Main) {
                     if (first && !append) PlayerHolder.playNow(app, listOf(item)) else PlayerHolder.addToQueue(app, listOf(item))
                     firstItemStarted = true
@@ -69,7 +74,12 @@ object PlaylistPlayer {
             firstItemStarted = true
             if (skipped > 0) {
                 withContext(Dispatchers.Main) {
-                    toast(app, L.t("$skipped item(s) couldn't be played.", "تعذّر تشغيل $skipped عنصر."))
+                    val message = if (offline) {
+                        L.t("No internet connection.", "لا يوجد اتصال بالإنترنت.")
+                    } else {
+                        L.t("$skipped item(s) couldn't be played.", "تعذّر تشغيل $skipped عنصر.")
+                    }
+                    toast(app, message)
                 }
             }
         }
@@ -88,24 +98,31 @@ object PlaylistPlayer {
         }
         // 3) otherwise stream it from its web link
         if (e.pageUrl.isBlank()) return null
+        if (e.pageUrl.startsWith("http") && !hasInternetConnection(app)) return null
         if (!DownloadEngine.ensureInit(app)) return null
         val s = FeedLoader.playableStream(e.pageUrl, e.isAudio) ?: return null
         val url = s.urls.firstOrNull() ?: return null
-        PlayerHolder.registerHeaders(url, s.headers)
-        return itemOf(e, url, "Online")
+        s.urls.forEach { PlayerHolder.registerHeaders(it, s.headers) }
+        return itemOf(e, url, "Online", s)
     }
 
-    private fun itemOf(e: PlEntry, uri: String, location: String): HistoryItem {
+    private fun itemOf(e: PlEntry, uri: String, location: String, stream: StreamInfo? = null): HistoryItem {
         val safe = e.title.ifBlank { "Media" }.replace('/', ' ')
         return HistoryItem(
             name = safe + if (e.isAudio) ".mp3" else ".mp4",
             format = if (e.isAudio) "MP3" else "MP4",
-            quality = 0,
+            quality = stream?.quality ?: 0,
             sizeBytes = 0L,
             timeMillis = System.currentTimeMillis(),
             location = location,
             uri = uri,
             sourceUrl = e.pageUrl,
+            artworkUrl = e.thumbUrl,
+            uploader = e.uploader,
+            preferArtworkUrl = e.preferThumbArtwork,
+            isMusicRecommendation = e.isMusicRecommendation,
+            streamUrls = stream?.urls.orEmpty(),
+            availableVideoQualities = stream?.availableQualities.orEmpty(),
         )
     }
 }

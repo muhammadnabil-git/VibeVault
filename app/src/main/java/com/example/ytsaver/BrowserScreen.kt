@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -59,10 +60,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 private const val SEARCH_URL = "https://www.google.com/search?q="
@@ -80,35 +90,311 @@ internal fun addressToUrl(input: String): String {
     return if (looksLikeSite) "https://$t" else SEARCH_URL + URLEncoder.encode(t, "UTF-8")
 }
 
-/**
- * Which websites open in desktop mode by default: all of them, except YouTube, SoundCloud, Shazam, Dailymotion,
- * Mixcloud, Bandcamp and Rumble, which work best in their mobile version. Instagram, TikTok, Facebook and every website the user adds open as a desktop site.
- * (The ⋮ menu can still switch a page either way.)
- */
-internal fun opensInDesktopMode(url: String): Boolean {
-    val host = hostOf(url)
-    return !(host.contains("youtube.") || host.contains("youtu.be") || host.contains("soundcloud.") ||
-        host.contains("shazam.") || host.contains("dailymotion.") || host.contains("dai.ly") ||
-        host.contains("mixcloud.") || host.contains("bandcamp.") || host.contains("rumble."))
-}
-
-private fun siteKey(url: String) = hostOf(url).removePrefix("www.").removePrefix("m.")
-
-/** The mode a site opens in: the one the user last chose for it, otherwise the default rule above. */
-private fun siteDefaultDesktop(ctx: Context, url: String): Boolean {
-    val saved = Prefs.siteMode(ctx, siteKey(url))
-    return if (saved >= 0) saved == 1 else opensInDesktopMode(url)
-}
-
 /** Sent with every page load, like a normal browser does. */
 private fun pageHeaders(): Map<String, String> =
     mapOf("Accept-Language" to (java.util.Locale.getDefault().toLanguageTag() + ",en;q=0.8"))
 
-/** Makes the page lay out like on a computer screen (a plain desktop identity alone often still gets a phone-width page). */
-private const val DESKTOP_VIEWPORT_JS =
+private fun normalizedPageUrl(url: String): String? {
+    val uri = try {
+        URI(url)
+    } catch (_: java.net.URISyntaxException) {
+        return null
+    }
+    val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val port = when {
+        uri.port < 0 -> ""
+        scheme == "https" && uri.port == 443 -> ""
+        scheme == "http" && uri.port == 80 -> ""
+        else -> ":${uri.port}"
+    }
+    val path = uri.rawPath.orEmpty().trimEnd('/').ifEmpty { "/" }
+    val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+    return "$scheme://$host$port$path$query"
+}
+
+internal fun isSameMainFrameUrl(pageUrl: String, failedUrl: String): Boolean {
+    val page = normalizedPageUrl(pageUrl) ?: return false
+    return page == normalizedPageUrl(failedUrl)
+}
+
+private val GOOGLE_REDIRECT_HOST = Regex("""^google\.[a-z]{2,3}(?:\.[a-z]{2})?$""")
+
+internal fun googleRedirectTarget(url: String): String? {
+    val wrapper = runCatching { URI(url) }.getOrNull() ?: return null
+    val host = wrapper.host?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.") ?: return null
+    if (wrapper.rawUserInfo != null || !GOOGLE_REDIRECT_HOST.matches(host)) return null
+    if (wrapper.rawPath != "/url" && wrapper.rawPath != "/url/") return null
+
+    val params = wrapper.rawQuery.orEmpty().split('&').mapNotNull { part ->
+        val pair = part.split('=', limit = 2)
+        val name = runCatching { URLDecoder.decode(pair[0], "UTF-8") }.getOrNull() ?: return@mapNotNull null
+        val value = pair.getOrNull(1)?.let {
+            runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull()
+        }
+        name to value
+    }
+    return listOf("q", "url", "u").firstNotNullOfOrNull { key ->
+        val target = params.firstOrNull { it.first == key }?.second ?: return@firstNotNullOfOrNull null
+        val destination = runCatching { URI(target) }.getOrNull() ?: return@firstNotNullOfOrNull null
+        target.takeIf {
+            (destination.scheme.equals("https", ignoreCase = true) ||
+                destination.scheme.equals("http", ignoreCase = true)) &&
+                !destination.host.isNullOrBlank() &&
+                destination.rawUserInfo == null
+        }
+    }
+}
+
+private const val MOBILE_VIEWPORT_JS =
     "(function(){var m=document.querySelector('meta[name=viewport]');" +
         "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}" +
-        "m.setAttribute('content','width=1024');})();"
+        "m.setAttribute('content','width=device-width,initial-scale=1,viewport-fit=cover');})();"
+
+/** Sites whose pages are mainly a video player: these are pinned to the screen width (no zoom-out, no side gaps). */
+internal fun isVideoSite(url: String): Boolean {
+    val h = hostOf(url).substringBefore(':').removePrefix("www.").removePrefix("m.")
+    return h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be" ||
+        h == "youtube-nocookie.com" || h == "dailymotion.com" || h == "vimeo.com"
+}
+
+/**
+ * Makes a video page fill the screen width edge to edge: the viewport is locked to the device width at scale 1,
+ * nothing may overflow sideways (one element a pixel too wide makes WebView zoom the whole page out and leaves
+ * gaps beside the player), and the page is told to re-measure its player.
+ */
+private const val VIDEO_FIT_JS =
+    "(function(){var m=document.querySelector('meta[name=viewport]');" +
+        "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}" +
+        "m.setAttribute('content','width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover');" +
+        "if(!document.getElementById('vv-fit')){var s=document.createElement('style');s.id='vv-fit';" +
+        "s.textContent='html,body{overflow-x:clip!important;max-width:100%!important}';" +
+        "(document.head||document.documentElement).appendChild(s);}" +
+        "window.dispatchEvent(new Event('resize'));})();"
+
+/**
+ * Keeps the video player of a video page full width and 16:9 in the normal page (description / comments panel
+ * open, scrolled, after rotation), exactly like the phone's own browser.
+ *
+ *  - NORMAL PAGE: the real <video> and the boxes around it are pinned to screen width x 9/16. That can make the
+ *    player taller than the space the page reserved for it, so the script finds where the page's real content
+ *    (the title text) starts and pushes that content down so it begins just under the video: nothing is hidden and
+ *    no extra empty space is added. It measures the real text, not the page's wrapper boxes, because a wrapper
+ *    can contain its own invisible spacer.
+ *  - STICKY BARS: a sticky bar (the "All / From channel / Related" chips) that ends up on top of the video when the
+ *    page is scrolled is moved to stick right under the video instead.
+ *  - FULLSCREEN: every pin is removed (they used to squeeze the fullscreen video into a small box), the page is
+ *    told to re-measure, and the video is forced to the full screen.
+ *
+ * Kotlin sets window.__vvFsOn while the native fullscreen view is shown, so this also works when the page does
+ * not report document.fullscreenElement. Safe to run many times.
+ */
+private val PLAYER_FIT_JS = """
+;(function(){
+if(window.__vvFit){window.__vvFit();return;}
+var root=document.head||document.documentElement;
+function mk(id){var s=document.createElement('style');s.id=id;root.appendChild(s);return s;}
+var st=mk('vv-player-fit');
+var st2=mk('vv-player-shift');
+var st3=mk('vv-player-fs');
+var st4=mk('vv-player-bars');
+var marked=[];
+var shiftEl=null;
+var bars=[];
+var wasFs=false;
+var timer=null;
+var heavyTimer=null;
+var lastHeavy=0;
+function isFs(){return !!(window.__vvFsOn||document.fullscreenElement||document.webkitFullscreenElement);}
+function setCss(el,css){if(el.textContent!==css)el.textContent=css;}
+function clearMarks(list,attr){for(var i=0;i<list.length;i++)list[i].removeAttribute(attr);list.length=0;}
+function kick(){try{window.dispatchEvent(new Event('resize'));}catch(x){}}
+function clearShift(){if(shiftEl){shiftEl.removeAttribute('data-vvs');shiftEl=null;}setCss(st2,'');}
+function clearBars(){for(var i=0;i<bars.length;i++)bars[i].removeAttribute('data-vvb');bars.length=0;setCss(st4,'');}
+function pinnedAncestor(el){
+var a=el;
+while(a&&a!==document.body&&a!==document.documentElement){
+var p=getComputedStyle(a).position;
+if(p==='fixed'||p==='sticky')return a;
+a=a.parentElement;
+}
+return null;
+}
+function scrollerOf(el){
+var a=el.parentElement;
+while(a&&a!==document.body&&a!==document.documentElement){
+var cs=getComputedStyle(a);
+if((cs.overflowY==='auto'||cs.overflowY==='scroll')&&a.scrollHeight>a.clientHeight+1)return a;
+a=a.parentElement;
+}
+return null;
+}
+function portTop(el){
+var a=el.parentElement;
+while(a&&a!==document.body&&a!==document.documentElement){
+var o=getComputedStyle(a).overflowY;
+if(o==='auto'||o==='scroll'||o==='hidden'||o==='clip'||o==='overlay')return a.getBoundingClientRect().top+a.clientTop;
+a=a.parentElement;
+}
+return 0;
+}
+function firstContent(v,outer){
+var tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);
+tw.currentNode=v;
+var vw=window.innerWidth||document.documentElement.clientWidth;
+var n=0,node;
+while((node=tw.nextNode())&&n<800){
+n++;
+var t=node.nodeValue;
+if(!t||!t.trim())continue;
+var el=node.parentElement;
+if(!el||outer.contains(el))continue;
+var tg=el.tagName;
+if(tg==='SCRIPT'||tg==='STYLE'||tg==='NOSCRIPT'||tg==='TEMPLATE')continue;
+var r=el.getBoundingClientRect();
+if(r.width<=0||r.height<=0||r.right<=0||r.left>=vw)continue;
+var cs=getComputedStyle(el);
+if(cs.visibility==='hidden'||cs.opacity==='0'||cs.display==='none')continue;
+if(pinnedAncestor(el))continue;
+return el;
+}
+return null;
+}
+function shiftBelow(v,outer){
+var el=firstContent(v,outer);
+if(!el)return;
+var A=outer.parentElement;
+while(A&&!A.contains(el))A=A.parentElement;
+if(!A)return;
+var ch=el;
+while(ch&&ch.parentElement!==A)ch=ch.parentElement;
+if(!ch||ch===outer)return;
+var sy=window.pageYOffset||(document.scrollingElement&&document.scrollingElement.scrollTop)||0;
+if(sy>1)return;
+var sc=scrollerOf(ch);
+if(sc&&sc.scrollTop>1)return;
+clearShift();
+var bottom=v.getBoundingClientRect().bottom;
+var top=el.getBoundingClientRect().top;
+var need=Math.ceil(bottom+8-top);
+if(need>1&&need<2000){
+var mt=parseFloat(getComputedStyle(ch).marginTop)||0;
+ch.setAttribute('data-vvs','1');shiftEl=ch;
+setCss(st2,'[data-vvs]{margin-top:'+(mt+need)+'px!important}');
+}
+}
+function fixBars(v,outer){
+var vr=v.getBoundingClientRect();
+if(vr.height<=0||!document.elementsFromPoint)return;
+var x=Math.round(vr.left+vr.width/2);
+var y=Math.round(vr.top+Math.min(10,vr.height/4));
+var list=document.elementsFromPoint(x,y);
+var ih=window.innerHeight||0;
+for(var i=0;i<list.length;i++){
+var el=list[i];
+if(el===v||outer.contains(el)||el.contains(v))continue;
+var a=pinnedAncestor(el);
+if(!a||outer.contains(a)||a.contains(v))continue;
+if(getComputedStyle(a).position!=='sticky')continue;
+if(ih&&a.getBoundingClientRect().height>ih*0.35)continue;
+if(bars.indexOf(a)<0){a.setAttribute('data-vvb',String(bars.length));bars.push(a);}
+break;
+}
+}
+function applyBars(vr){
+var css='';
+if(vr.bottom>0){
+for(var i=0;i<bars.length;i++){
+var b=bars[i];
+if(!b.isConnected)continue;
+var top=Math.max(0,Math.round(vr.bottom-portTop(b)));
+css+='[data-vvb="'+i+'"]{top:'+top+'px!important}';
+}
+}
+setCss(st4,css);
+}
+function heavy(v,outer){
+var t=Date.now();
+if(t-lastHeavy<250){
+if(!heavyTimer)heavyTimer=setTimeout(function(){heavyTimer=null;fit();},260);
+return;
+}
+lastHeavy=t;
+try{shiftBelow(v,outer);}catch(x){}
+try{fixBars(v,outer);}catch(x){}
+}
+function fit(){try{
+if(isFs()){
+if(!wasFs){
+wasFs=true;
+clearMarks(marked,'data-vvp');clearShift();clearBars();
+setCss(st,'');
+setTimeout(kick,80);setTimeout(kick,400);
+}
+setCss(st3,'video{left:0!important;top:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;object-fit:contain!important}');
+return;
+}
+if(wasFs){wasFs=false;setCss(st3,'');setTimeout(kick,80);}
+var v=document.querySelector('video');
+if(!v){clearShift();clearBars();return;}
+var w=document.documentElement.clientWidth||window.innerWidth;if(!w)return;
+var ih=window.innerHeight||0;var h=Math.round(w*9/16);if(ih&&h>ih)h=ih;
+clearMarks(marked,'data-vvp');
+var e=v,n=0;
+while(e&&e!==document.body&&e!==document.documentElement&&n<12){
+e.setAttribute('data-vvp','1');marked.push(e);n++;
+var p=e.parentElement;
+if(!p||p===document.body||p===document.documentElement)break;
+if(ih&&p.getBoundingClientRect().height>ih*0.7)break;
+e=p;
+}
+var css='[data-vvp]{width:100vw!important;max-width:100vw!important;min-width:0!important;height:'+h+'px!important;min-height:'+h+'px!important;max-height:'+h+'px!important;margin-left:0!important;margin-right:0!important;padding-top:0!important;padding-bottom:0!important;left:0!important;right:auto!important;box-sizing:border-box!important}video[data-vvp]{object-fit:contain!important;top:0!important;transform:none!important}';
+setCss(st,css);
+heavy(v,marked[marked.length-1]);
+applyBars(v.getBoundingClientRect());
+}catch(x){}}
+window.__vvFit=fit;
+fit();
+function later(){if(timer)return;timer=setTimeout(function(){timer=null;fit();},50);}
+function now(){fit();later();}
+new MutationObserver(function(ms){
+for(var i=0;i<ms.length;i++){var t=ms[i].target;if(t!==st&&t!==st2&&t!==st3&&t!==st4){later();return;}}
+}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden','engagement-panel-open']});
+window.addEventListener('resize',later);
+window.addEventListener('orientationchange',later);
+window.addEventListener('scroll',later,true);
+document.addEventListener('fullscreenchange',now);
+document.addEventListener('webkitfullscreenchange',now);
+document.addEventListener('loadedmetadata',later,true);
+document.addEventListener('playing',later,true);
+setInterval(fit,1000);
+})();
+""".trimIndent()
+
+private const val RESIZE_JS = "window.dispatchEvent(new Event('resize'));"
+
+private fun viewportJs(url: String?): String =
+    if (url != null && isVideoSite(url)) VIDEO_FIT_JS + PLAYER_FIT_JS else MOBILE_VIEWPORT_JS
+
+private fun applyPageAppearance(web: WebView, url: String) {
+    val video = isVideoSite(url)
+    with(web.settings) {
+        // "overview" zooms the page out to fit its widest element, which is what leaves gaps beside a video
+        loadWithOverviewMode = !video
+        setSupportZoom(!video)
+    }
+    val darken = hostOf(url).removePrefix("www.") == "kalimat.anghami.com"
+    when {
+        WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) ->
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, darken)
+        WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK) ->
+            WebSettingsCompat.setForceDark(
+                web.settings,
+                if (darken) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
+            )
+    }
+}
 
 private fun chromeVersion(ctx: Context): String =
     Regex("Chrome/([\\d.]+)").find(WebSettings.getDefaultUserAgent(ctx))?.groupValues?.get(1) ?: "124.0.0.0"
@@ -117,9 +403,6 @@ private fun chromeVersion(ctx: Context): String =
 // Many sign-in pages refuse (or break for) anything that looks like a WebView.
 private fun mobileUa(v: String) =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$v Mobile Safari/537.36"
-
-private fun desktopUa(v: String) =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$v Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun configureWebView(web: WebView, userAgent: String) {
@@ -161,9 +444,17 @@ private fun configureWebView(web: WebView, userAgent: String) {
 
 /** @return true when the link was handled here and the WebView must not load it. */
 private fun overrideUrl(ctx: Context, view: WebView?, uri: Uri?): Boolean {
-    val scheme = uri?.scheme?.lowercase() ?: return true
+    val targetUri = uri ?: return true
+    val scheme = targetUri.scheme?.lowercase() ?: return true
     return when (scheme) {
-        "http", "https", "about", "data", "blob", "javascript" -> false
+        "http", "https" -> {
+            val target = googleRedirectTarget(targetUri.toString())
+            if (target == null) false else {
+                view?.loadUrl(target)
+                true
+            }
+        }
+        "about", "data", "blob", "javascript" -> false
         "intent" -> {
             // "open in the app" link: use the website version the page offers instead
             val fallback = runCatching {
@@ -209,7 +500,7 @@ private fun startFileDownload(ctx: Context, url: String, userAgent: String?, dis
 
 /**
  * The in-app browser (opened from the Search tab). A complete browser: editable address bar, back / forward,
- * refresh / stop, desktop-site mode, sign-in popups, file upload, downloads, fullscreen video.
+ * refresh / stop, sign-in popups, file upload, downloads, fullscreen video.
  * Find a video, then tap Download: the current page link goes to the Download tab.
  */
 @Composable
@@ -219,7 +510,6 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
     val clipboard = LocalClipboardManager.current
     val chromeVer = remember { chromeVersion(ctx) }
 
-    var desktop by remember { mutableStateOf(siteDefaultDesktop(ctx, startUrl)) }
     var current by remember { mutableStateOf(startUrl) }
     var progress by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
@@ -245,13 +535,14 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
     var songChoice by remember { mutableStateOf<SongPage?>(null) }
 
     val customCb = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
+    val blankPoster = remember { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
     val chooserCb = remember { arrayOfNulls<ValueCallback<Array<Uri>>>(1) }
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         chooserCb[0]?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
         chooserCb[0] = null
     }
 
-    fun userAgent() = if (desktop) desktopUa(chromeVer) else mobileUa(chromeVer)
+    fun userAgent() = mobileUa(chromeVer)
 
     // ---- saved passwords: the page script reports a sign-in, we offer to keep it ----
     val bridge = remember {
@@ -269,6 +560,14 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
         object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
                 overrideUrl(ctx, view, request?.url)
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                val target = url?.let(::googleRedirectTarget) ?: return
+                if (target != url) {
+                    view?.stopLoading()
+                    view?.loadUrl(target, pageHeaders())
+                }
+            }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 CookieManager.getInstance().flush()
@@ -290,18 +589,27 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                 overrideUrl(ctx, view, request?.url)
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                val target = url?.let(::googleRedirectTarget)
+                if (target != null && target != url) {
+                    view?.stopLoading()
+                    view?.loadUrl(target, pageHeaders())
+                    return
+                }
                 loading = true
                 loadError = null
-                if (url != null) current = url
+                if (url != null) {
+                    current = url
+                    view?.let { applyPageAppearance(it, url) }
+                }
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
-                if (desktop) view?.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+                view?.evaluateJavascript(viewportJs(url ?: view?.url), null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 loading = false
-                if (desktop) view?.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+                view?.evaluateJavascript(viewportJs(url ?: view?.url), null)
                 if (url != null) current = url
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
@@ -323,7 +631,11 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                if (url != null) current = url
+                if (url != null) {
+                    current = url
+                    // YouTube moves between videos without loading a new page: keep the player fitted and the page settings right
+                    view?.let { applyPageAppearance(it, url); it.evaluateJavascript(viewportJs(url), null) }
+                }
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
             }
@@ -337,7 +649,14 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
 
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                 handler?.cancel()
-                loadError = L.t("This site's security certificate is not trusted.", "شهادة الأمان لهذا الموقع غير موثوقة.")
+                val failedUrl = error?.url ?: return
+                if (listOfNotNull(view?.url, current).any { isSameMainFrameUrl(it, failedUrl) }) {
+                    loading = false
+                    loadError = L.t(
+                        "This page's security certificate could not be verified.",
+                        "تعذّر التحقق من شهادة أمان هذه الصفحة.",
+                    )
+                }
             }
         }
     }
@@ -363,8 +682,14 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                 return true
             }
 
+            // WebView's own poster is a grey play icon that flashes when a video goes fullscreen: use an empty one
+            override fun getDefaultVideoPoster(): Bitmap? = blankPoster
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                customCb[0]?.onCustomViewHidden()
+                if (view == null) { callback?.onCustomViewHidden(); return }
+                // a second request replaces the first one; the old one is released without closing the new one
+                if (customView != null && customView !== view) customCb[0]?.onCustomViewHidden()
+                view.setBackgroundColor(android.graphics.Color.BLACK)
                 customView = view
                 customCb[0] = callback
             }
@@ -402,7 +727,53 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                 if (done) findCount = if (total == 0) "0" else "${active + 1}/$total"
             }
             w.setDownloadListener { url, ua, disposition, mime, _ -> startFileDownload(ctx, url, ua, disposition, mime) }
-            w.loadUrl(startUrl, pageHeaders())
+        }
+    }
+
+    LaunchedEffect(startUrl) {
+        current = startUrl
+        web.settings.userAgentString = userAgent()
+        applyPageAppearance(web, startUrl)
+        // wait until the WebView has its real size: a video page that is first laid out at width 0 sizes its player wrongly
+        var waited = 0
+        while (web.width == 0 && waited < 40) { delay(25); waited++ }
+        web.loadUrl(startUrl, pageHeaders())
+    }
+
+    // rotation, split screen, keyboard…: tell the page its size changed so the player is re-measured
+    DisposableEffect(web) {
+        var lastW = 0
+        var lastH = 0
+        val l = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && (w != lastW || h != lastH)) {
+                val firstLayout = lastW == 0
+                lastW = w; lastH = h
+                if (!firstLayout) {
+                    web.postDelayed({ web.evaluateJavascript(RESIZE_JS, null) }, 200)
+                }
+            }
+        }
+        web.addOnLayoutChangeListener(l)
+        onDispose { web.removeOnLayoutChangeListener(l) }
+    }
+
+    // back from a fullscreen video: the page was measured while the screen was the other way round, so re-measure it
+    var wasFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(customView != null) {
+        if (customView != null) {
+            wasFullscreen = true
+            // drop every size pin on the player so the fullscreen video can fill the whole screen
+            web.evaluateJavascript("window.__vvFsOn=true;window.__vvFit&&window.__vvFit();", null)
+        } else if (wasFullscreen) {
+            wasFullscreen = false
+            web.evaluateJavascript("window.__vvFsOn=false;window.__vvFit&&window.__vvFit();", null)
+            delay(350)
+            web.requestLayout()
+            web.evaluateJavascript(viewportJs(web.url), null)
+            delay(700)
+            web.evaluateJavascript(RESIZE_JS, null)
         }
     }
 
@@ -410,6 +781,7 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
         val url = addressToUrl(raw)
         if (url.isBlank()) return
         loadError = null
+        applyPageAppearance(web, url)
         web.loadUrl(url, pageHeaders())
     }
 
@@ -529,7 +901,11 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                                 else if (sp.previewUrl != null && hostOf(current).contains("shazam.")) songChoice = sp
                                 else { vm.sendSongToDownload(sp.query); onClose() }
                             }
-                        } else { vm.sendToDownload(current); onClose() }
+                        } else {
+                            val downloadUrl = LinkResolver.youtubeVideoUrlFromMusic(current) ?: current
+                            vm.sendToDownload(downloadUrl)
+                            onClose()
+                        }
                     },
                     enabled = current.startsWith("http") && !songBusy,
                     shape = RoundedCornerShape(10.dp),
@@ -543,16 +919,6 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Sym(R.drawable.ic_more, 24.dp) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text((if (desktop) "✓  " else "") + tr("Desktop site", "نسخة سطح المكتب")) },
-                            onClick = {
-                                menuOpen = false
-                                desktop = !desktop
-                                Prefs.setSiteMode(ctx, siteKey(startUrl), desktop)   // remembered for this website
-                                web.settings.userAgentString = userAgent()
-                                web.reload()
-                            },
-                        )
                         DropdownMenuItem(
                             text = { Text(tr("Home page of this site", "الصفحة الرئيسية للموقع")) },
                             onClick = { menuOpen = false; web.loadUrl(startUrl, pageHeaders()) },
@@ -604,7 +970,16 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
         // a sign-in (or other "new window") page on top of the browser
         popup?.let { pv -> key(pv) { BrowserPopup(pv) { popup = null } } }
         // a video shown full screen
-        customView?.let { cv -> key(cv) { FullscreenVideo(cv) } }
+        customView?.let { cv ->
+            key(cv) {
+                FullscreenVideo(cv) {
+                    customView = null
+                    val callback = customCb[0]
+                    customCb[0] = null
+                    callback?.onCustomViewHidden()
+                }
+            }
+        }
     }
 
     // ---- dialogs ----
@@ -706,20 +1081,86 @@ private fun BrowserPopup(web: WebView, onClose: () -> Unit) {
 }
 
 @Composable
-private fun FullscreenVideo(view: View) {
+private fun FullscreenVideo(view: View, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
     val holder = remember(view) { arrayOfNulls<FrameLayout>(1) }
+    val orientation = remember(view) { FullscreenOrientation(ctx.findActivity()) }
     DisposableEffect(view) {
-        onDispose { holder[0]?.removeAllViews() }
+        orientation.enter()
+        onDispose {
+            holder[0]?.removeAllViews()
+            orientation.exit()
+        }
     }
-    AndroidView(
-        factory = { c ->
-            FrameLayout(c).also { f ->
-                f.setBackgroundColor(android.graphics.Color.BLACK)
-                (view.parent as? ViewGroup)?.removeView(view)
-                f.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                holder[0] = f
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(window) {
+            if (window != null) {
+                window.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                // draw under the status / navigation bars and the camera cut-out so the video reaches every edge
+                window.addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                )
+                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
             }
-        },
-        modifier = Modifier.fillMaxSize().background(Color.Black),
-    )
+            onDispose {
+                if (window != null) {
+                    WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+                    WindowCompat.setDecorFitsSystemWindows(window, true)
+                    window.clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    )
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        window.attributes = window.attributes.apply {
+                            layoutInDisplayCutoutMode =
+                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = { c ->
+                    FrameLayout(c).also { f ->
+                        f.setBackgroundColor(android.graphics.Color.BLACK)
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        f.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                        holder[0] = f
+                    }
+                },
+                update = { frame ->
+                    view.layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    frame.requestLayout()
+                },
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+            )
+        }
+    }
 }

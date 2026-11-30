@@ -24,6 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun DownloadTab(vm: DownloaderViewModel) {
@@ -67,7 +69,35 @@ fun DownloadTab(vm: DownloaderViewModel) {
             Text(s.currentTitle, color = Muted, fontSize = 13.sp, maxLines = 1)
         }
         if (working) {
-            LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(tr("Download progress", "تقدم التنزيل"), color = Muted)
+                        Text("${(s.progress * 100).roundToInt()}%", fontWeight = FontWeight.Bold)
+                    }
+                    LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+                    val sizeLabel = s.totalBytes?.let {
+                        "${formatDownloadSize(s.downloadedBytes)} / ${formatDownloadSize(it)}"
+                    } ?: tr("${formatDownloadSize(s.downloadedBytes)} downloaded · total size unavailable", "تم تنزيل ${formatDownloadSize(s.downloadedBytes)} · الحجم الكلي غير متاح")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(sizeLabel, color = Muted, fontSize = 13.sp)
+                        if (s.speedText.isNotBlank()) Text(s.speedText, color = Muted, fontSize = 13.sp)
+                    }
+                    Text(
+                        s.etaSeconds?.let { tr("About ${formatDownloadEta(it)} remaining", "متبقي حوالي ${formatDownloadEta(it)}") }
+                            ?: tr("Calculating remaining time…", "جارٍ حساب الوقت المتبقي…"),
+                        color = Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
         }
 
         val msgColor = when (s.phase) {
@@ -120,6 +150,21 @@ fun DownloadTab(vm: DownloaderViewModel) {
             }
         }
     }
+}
+
+private fun formatDownloadSize(bytes: Long): String = when {
+    bytes >= 1_000_000_000L -> String.format(Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
+    bytes >= 1_000L -> String.format(Locale.US, "%.0f KB", bytes / 1_000.0)
+    else -> "$bytes B"
+}
+
+private fun formatDownloadEta(seconds: Long): String {
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    val remainingSeconds = seconds % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, remainingSeconds)
+    else "%d:%02d".format(minutes, remainingSeconds)
 }
 
 private enum class RowStatus { Queued, Active, Finished }

@@ -21,7 +21,13 @@ Debug builds now use the normal Android debug key (they can no longer be install
 ## GitHub Actions
 Repository → Settings → Secrets and variables → Actions → add:
 `VV_KEYSTORE_BASE64` (`base64 -w0 mediasaver.keystore`), `VV_KEYSTORE_PASSWORD`, `VV_KEY_ALIAS`, `VV_KEY_PASSWORD`.
-The workflow restores the key into a temporary file, builds, and deletes it. Nothing is published unless the key secret exists.
+Pushes to `main` build and replace `VibeVault.apk` on the rolling `latest` pre-release. Main builds require all four signing secrets;
+the workflow restores the key into a temporary file, builds, and deletes it. Builds are serialized so an older commit cannot replace
+a newer release. Each workflow run gets an increasing Android `versionCode` so installed copies can update. Manual runs from other
+branches may build, but do not publish a release or Actions artifact. The displayed build number is separate from Android's
+`versionCode`. The workflow starts above the previously published Build 119 / versionCode 1020; Android requires
+`versionCode` to keep increasing so users can install updates over existing releases. Local builds default to Build 121 /
+versionCode 1021 as well.
 
 ## IMPORTANT: the old key was exposed
 The previous version had the keystore AND its password committed in the repository. If that repository was ever public, or

@@ -86,10 +86,35 @@ object FolderStore {
         save()
     }
 
-    /** Puts [uris] into folder [toId] (taking them out of any other folder). [toId] = null: back to the main list. */
+    /** Puts [items] into folder [toId] (taking them out of any other folder). [toId] = null: back to the main list. */
     @Synchronized
-    fun move(uris: Set<String>, toId: String?) {
-        if (uris.isEmpty()) return
+    fun move(items: List<HistoryItem>, toId: String?): Boolean {
+        if (items.isEmpty()) return false
+        val uris = items.mapTo(LinkedHashSet<String>()) { it.uri }
+        val target = toId?.let { id ->
+            _folders.value.firstOrNull { it.id == id } ?: return false
+        }
+        if (target != null && items.any { item ->
+                val kind = when (item.format) {
+                    "MP3" -> 0
+                    "MP4" -> 1
+                    else -> -1
+                }
+                kind != target.kind
+            }
+        ) return false
+        updateFolders(uris, toId)
+        return true
+    }
+
+    @Synchronized
+    fun removeFromFolders(uris: Set<String>): Boolean {
+        if (uris.isEmpty()) return false
+        updateFolders(uris, null)
+        return true
+    }
+
+    private fun updateFolders(uris: Set<String>, toId: String?) {
         _folders.value = _folders.value.map { fo ->
             val kept = fo.uris.filter { it !in uris }
             if (fo.id == toId) fo.copy(uris = kept + uris.filter { it !in kept }) else fo.copy(uris = kept)

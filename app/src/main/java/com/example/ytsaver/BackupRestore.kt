@@ -30,8 +30,8 @@ import java.util.Locale
 object BackupRestore {
     private const val FORMAT = 1
     private val BOOL_KEYS = mapOf("eq_on" to false, "live_bg" to false, "resume_playback" to true) +
-        HomePrefs.SECTIONS.associate { "home_$it" to true }
-    private val STR_KEYS = listOf("theme", "eq_levels", "eq_preset")
+        HomePrefs.SECTIONS.associate { "home_$it" to (it != "library") }
+    private val STR_KEYS = listOf("theme", "eq_levels", "eq_preset", "recommendation_video_player")
 
     fun export(ctx: Context): String {
         val settings = JSONObject()

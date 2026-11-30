@@ -5,6 +5,21 @@ plugins {
     id("com.google.gms.google-services")   // reads app/google-services.json (Firebase)
 }
 
+val ciVersionCode = project.findProperty("vvVersionCode")?.toString()?.toIntOrNull()
+if (project.hasProperty("vvVersionCode") && ciVersionCode == null) {
+    error("vvVersionCode must be a positive integer.")
+}
+require(ciVersionCode == null || ciVersionCode > 0) {
+    "vvVersionCode must be a positive integer."
+}
+val ciBuildNumber = project.findProperty("vvBuildNumber")?.toString()?.toIntOrNull()
+if (project.hasProperty("vvBuildNumber") && ciBuildNumber == null) {
+    error("vvBuildNumber must be a positive integer.")
+}
+require(ciBuildNumber == null || ciBuildNumber > 0) {
+    "vvBuildNumber must be a positive integer."
+}
+
 android {
     namespace = "com.example.ytsaver"
     compileSdk = 35
@@ -13,8 +28,9 @@ android {
         applicationId = "com.example.ytsaver"
         minSdk = 29
         targetSdk = 35
-        versionCode = 100
-        versionName = "7.7.1"
+        versionCode = ciVersionCode ?: 1021
+        versionName = "7.7.4"
+        buildConfigField("int", "DISPLAY_BUILD_NUMBER", (ciBuildNumber ?: 121).toString())
         ndk { abiFilters += listOf("arm64-v8a") } // add "armeabi-v7a" for old 32-bit phones
     }
 
@@ -44,7 +60,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     // JVM unit tests run against stubbed Android classes: calls into them return defaults instead of throwing
     testOptions { unitTests.isReturnDefaultValues = true }
@@ -67,8 +86,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-datasource:1.4.1")
+    implementation("androidx.media3:media3-database:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-session:1.4.1")
@@ -77,7 +99,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
 
     // Firebase: Google sign-in (Auth) + playlist / settings sync (Firestore)
-    implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
+    implementation(platform("com.google.firebase:firebase-bom:33.9.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
     implementation("androidx.credentials:credentials:1.3.0")

@@ -28,9 +28,19 @@ object SmartPlaylists {
 
     fun build(all: List<HistoryItem>, now: Long = System.currentTimeMillis()): List<Smart> {
         val newest = all.sortedByDescending { it.timeMillis }
+        val thisWeek = newest.filter { it.timeMillis in (now - 7 * DAY)..now }
+        val quran = newest.filter { MediaClassification.isQuranRecitation(it.name, it.sourceUrl, it.uploader) }
         return listOf(
-            Smart("new", "Added this week", "أُضيف هذا الأسبوع", newest.filter { now - it.timeMillis <= 7 * DAY }),
-            Smart("music", "All music", "كل الموسيقى", newest.filter { it.format == "MP3" }),
+            Smart(
+                "new",
+                if (thisWeek.isEmpty()) "Latest added" else "Added this week",
+                if (thisWeek.isEmpty()) "أُضيف مؤخرًا" else "أُضيف هذا الأسبوع",
+                thisWeek.ifEmpty { newest.take(25) },
+            ),
+            Smart("music", "All music", "كل الموسيقى", newest.filter {
+                it.format == "MP3" && !MediaClassification.isQuranRecitation(it.name, it.sourceUrl, it.uploader)
+            }),
+            Smart("quran", "Quran", "القرآن", quran),
             Smart("video", "All videos", "كل الفيديوهات", newest.filter { it.format == "MP4" }),
             Smart("big", "Biggest files", "أكبر الملفات", all.sortedByDescending { it.sizeBytes }.take(25)),
         ).filter { it.items.isNotEmpty() }

@@ -110,11 +110,13 @@ fun DeviceImportDialog(
     startAudio: Boolean,
     exclude: Set<String>,
     title: String = tr("Import from device", "استيراد من الجهاز"),
+    /** Non-null: only this kind can be picked (true = audio, false = video), e.g. inside a folder of that kind. */
+    lockedAudio: Boolean? = null,
     onDismiss: () -> Unit,
     onImport: (List<HistoryItem>) -> Unit,
 ) {
     val ctx = LocalContext.current
-    var audio by rememberSaveable { mutableStateOf(startAudio) }
+    var audio by rememberSaveable { mutableStateOf(lockedAudio ?: startAudio) }
     var permTick by remember { mutableIntStateOf(0) }
     var denied by remember { mutableStateOf(false) }
     val granted = remember(audio, permTick) { DeviceMedia.hasPermission(ctx, audio) }
@@ -139,7 +141,7 @@ fun DeviceImportDialog(
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (lockedAudio == null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = audio, onClick = { audio = true }, label = { Text(tr("Audio", "صوت")) })
                     FilterChip(selected = !audio, onClick = { audio = false }, label = { Text(tr("Video", "فيديو")) })
                 }

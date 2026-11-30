@@ -2,6 +2,7 @@ package com.example.ytsaver
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -35,7 +36,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -56,8 +59,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+private val RadioViolet = Color(0xFFA398FF)
 
 /** FM Radio: a big radio with a tuning dial. Stations are internet streams placed on the dial by the frequency in their name. */
 @Composable
@@ -106,6 +109,12 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
     val now = entries.firstOrNull()?.takeIf { it.location == "radio" }
     val onAir = now != null && playing
     val stationsNow by rememberUpdatedState(stations)
+    val radioChipColors = FilterChipDefaults.filterChipColors(
+        containerColor = Color(0xFF252A48),
+        labelColor = Color.White,
+        selectedContainerColor = Color(0xFF18BFC0),
+        selectedLabelColor = Color(0xFF0B1020),
+    )
 
     fun tune(t: Int) {
         val v = t.coerceIn(FM_MIN, FM_MAX)
@@ -132,7 +141,7 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    LogoWatermark()
+    PageWatermark(R.drawable.watermark_radio, alpha = 0.08f, verticalOffset = 28.dp)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -161,9 +170,13 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     favorites.forEach { f ->
                         val isNow = now?.uri == f.url
-                        VvChip(
-                            label = "♥  " + (f.tenths?.let { "${fmText(it)}  ${f.name}" } ?: f.name),
-                            selected = isNow, onClick = { playStation(f) },
+                        FilterChip(
+                            selected = isNow,
+                            onClick = { playStation(f) },
+                            leadingIcon = { Sym(R.drawable.ic_heart, 14.dp, tint = HeartColor) },
+                            label = { Text(f.tenths?.let { "${fmText(it)}  ${f.name}" } ?: f.name, maxLines = 1) },
+                            colors = radioChipColors,
+                            shape = RoundedCornerShape(50),
                         )
                     }
                 }
@@ -202,28 +215,20 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                 color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(),
             )
 
-            val canPlay = stations.isNotEmpty()
-            Box(
-                Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(29.dp))
-                    .background(
-                        if (canPlay) Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
-                        else Brush.horizontalGradient(listOf(Muted.copy(alpha = 0.3f), Muted.copy(alpha = 0.3f))),
-                    )
-                    .clickable(enabled = canPlay) {
+            Button(
+                onClick = {
                         if (onAir) {
                             Radio.stop(ctx)
                         } else {
                             val st = here ?: jumpFrequency(stations, tenths, 1)?.let { f -> tune(f); stationAt(stations, f) }
                             st?.let { Radio.play(ctx, it) }
                         }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (onAir) tr("■  Stop", "■  إيقاف") else tr("▶  Play", "▶  تشغيل"),
-                    fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary,
-                )
-            }
+                },
+                enabled = stations.isNotEmpty(),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = RadioViolet, contentColor = Color(0xFF101127)),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (onAir) tr("■  Stop", "■  إيقاف") else tr("▶  Play", "▶  تشغيل"), fontSize = 16.sp) }
 
             if (error.isNotEmpty()) {
                 Text(error, color = Red, fontSize = 13.sp)
@@ -232,9 +237,9 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
 
             // station list
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VvChip(tr("Favorites", "المفضلة") + " (${favorites.size})", selected = listMode == 0, onClick = { listMode = 0 })
-                VvChip(tr("On the dial", "على المؤشر"), selected = listMode == 1, onClick = { listMode = 1 })
-                VvChip(tr("All stations", "كل المحطات"), selected = listMode == 2, onClick = { listMode = 2 })
+                FilterChip(selected = listMode == 0, onClick = { listMode = 0 }, label = { Text(tr("Favorites", "المفضلة") + " (${favorites.size})") }, colors = radioChipColors, shape = RoundedCornerShape(50))
+                FilterChip(selected = listMode == 1, onClick = { listMode = 1 }, label = { Text(tr("On the dial", "على المؤشر")) }, colors = radioChipColors, shape = RoundedCornerShape(50))
+                FilterChip(selected = listMode == 2, onClick = { listMode = 2 }, label = { Text(tr("All stations", "كل المحطات")) }, colors = radioChipColors, shape = RoundedCornerShape(50))
             }
             val list = remember(stations, favorites, listMode) {
                 when (listMode) {
@@ -255,12 +260,8 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                 val isNow = now?.uri == st.url
                 Row(
                     Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (isNow) Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.30f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)))
-                            else Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surface)),
-                        )
-                        .border(1.dp, if (isNow) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Muted.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isNow) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
                         .clickable {
                             if (listMode == 0) playStation(st)
                             else if (st.tenths != null) { tune(st.tenths) } else Radio.play(ctx, st)
@@ -270,7 +271,7 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // the station's logo (a radio symbol until it loads, or when the station has none)
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                         Sym(R.drawable.ic_radio, 22.dp, tint = Muted)
                         if (st.logo.isNotBlank()) RemoteThumb(url = st.logo, modifier = Modifier.fillMaxSize())
                     }
@@ -308,37 +309,34 @@ fun RadioScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
     }
 }
 
-/** The window and the knob are dark, so a dark theme colour (e.g. the plain light themes) is brightened to stay readable on them. */
-private fun glow(c: Color): Color = if (c.luminance() < 0.45f) lerp(c, Color.White, 0.6f) else c
-
-/** The radio itself: station badge, name and status, and a lit tuning window with the scale. */
+/** The radio itself: speaker grille, station name, and a lit tuning window with the scale. */
 @Composable
 private fun RadioBody(
     tenths: Int, stations: List<RadioStation>, stationName: String, status: String,
     onAir: Boolean, favorite: Boolean, onFavorite: (() -> Unit)?, onTune: (Int) -> Unit, onType: () -> Unit,
 ) {
-    val cs = MaterialTheme.colorScheme
-    val pulse = rememberInfiniteTransition(label = "onair")
-    val dot by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "dot")
-    val shape = RoundedCornerShape(28.dp)
     Column(
         Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(cs.primary.copy(alpha = 0.30f), cs.secondary.copy(alpha = 0.18f), cs.surface)))
-            .border(1.dp, cs.primary.copy(alpha = 0.35f), shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .clip(RoundedCornerShape(28.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF3D477F), Color(0xFF164457))))
+            .border(1.dp, RadioViolet.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            // station badge
-            Box(
-                Modifier.size(60.dp).clip(CircleShape).background(Brush.linearGradient(listOf(cs.primary, cs.secondary))),
-                contentAlignment = Alignment.Center,
-            ) { Sym(R.drawable.ic_radio, 30.dp, tint = cs.onPrimary) }
+            Canvas(Modifier.size(56.dp)) {
+                val cols = 6
+                val rows = 6
+                val gx = size.width / cols
+                val gy = size.height / rows
+                for (r in 0 until rows) for (c in 0 until cols) {
+                    drawCircle(Color.Black.copy(alpha = 0.45f), radius = gx * 0.22f, center = Offset(gx * (c + 0.5f), gy * (r + 0.5f)))
+                }
+            }
             Column(Modifier.weight(1f)) {
-                Text(stationName, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(stationName, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (onAir) Red.copy(alpha = dot) else Muted.copy(alpha = 0.5f)))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (onAir) Red else Muted.copy(alpha = 0.5f)))
                     Text(status, color = Muted, fontSize = 12.sp, maxLines = 1)
                 }
             }
@@ -352,14 +350,13 @@ private fun RadioBody(
 
         // the lit window
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF0B0E11))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF0B0E11))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.clickable(onClick = onType)) {
-                Text(fmText(tenths), fontSize = 60.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = glow(cs.primary))
-                Text("  MHz FM", fontSize = 14.sp, color = glow(cs.primary).copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 12.dp))
+                Text(fmText(tenths), fontSize = 56.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = RadioViolet)
+                Text("  MHz FM", fontSize = 14.sp, color = RadioViolet.copy(alpha = 0.72f), modifier = Modifier.padding(bottom = 10.dp))
             }
             FmDial(tenths, stations, onTune)
             Text(tr("tap the number to type a frequency", "اضغط على الرقم لكتابة التردد"), color = Color(0xFF7C8590), fontSize = 11.sp)
@@ -370,9 +367,10 @@ private fun RadioBody(
 /** The scale from 87.5 to 108 MHz. Dots on top mark where stations are; touch or drag to move the needle. */
 @Composable
 private fun FmDial(tenths: Int, stations: List<RadioStation>, onTune: (Int) -> Unit) {
-    val primary = glow(MaterialTheme.colorScheme.primary)
+    val primary = RadioViolet
     val measurer = rememberTextMeasurer()
     val tune by rememberUpdatedState(onTune)
+    val animatedTenths by animateFloatAsState(tenths.toFloat(), animationSpec = tween(280), label = "fm-frequency")
     val marks = remember(stations) { stations.mapNotNull { st -> st.tenths?.let { t -> t to st } }.groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.any { it.ok } } }
     val labelStyle = TextStyle(color = Color(0xFF9AA3AD), fontSize = 10.sp)
 
@@ -389,10 +387,11 @@ private fun FmDial(tenths: Int, stations: List<RadioStation>, onTune: (Int) -> U
             },
     ) {
         val w = size.width
-        fun x(t: Int) = (t - FM_MIN).toFloat() / (FM_MAX - FM_MIN) * w
+        fun xFloat(t: Float) = (t - FM_MIN).coerceIn(0f, (FM_MAX - FM_MIN).toFloat()) / (FM_MAX - FM_MIN) * w
+        fun xInt(t: Int) = xFloat(t.toFloat())
         // station dots
         marks.forEach { (t, ok) ->
-            drawCircle(if (ok) primary else Color(0xFF55606B), radius = if (ok) 3.2.dp.toPx() else 2.dp.toPx(), center = Offset(x(t), 6.dp.toPx()))
+            drawCircle(if (ok) primary else Color(0xFF55606B), radius = if (ok) 3.2.dp.toPx() else 2.dp.toPx(), center = Offset(xInt(t), 6.dp.toPx()))
         }
         // ticks: every 0.1 short, every 0.5 medium, every whole MHz long
         val base = size.height - 16.dp.toPx()
@@ -400,15 +399,17 @@ private fun FmDial(tenths: Int, stations: List<RadioStation>, onTune: (Int) -> U
             val whole = t % 10 == 0
             val half = t % 5 == 0
             val len = if (whole) 22.dp.toPx() else if (half) 14.dp.toPx() else 7.dp.toPx()
-            drawLine(Color(0xFF6B7682), Offset(x(t), base), Offset(x(t), base - len), strokeWidth = if (whole) 1.6f else 1f)
-            if (t % 50 == 0 && t >= 900) {
+            drawLine(Color(0xFF6B7682), Offset(xInt(t), base), Offset(xInt(t), base - len), strokeWidth = if (whole) 1.6f else 1f)
+            if (t in setOf(880, 920, 960, 1000, 1040, 1080)) {
                 val r = measurer.measure((t / 10).toString(), labelStyle)
-                drawText(r, topLeft = Offset(x(t) - r.size.width / 2f, base + 2.dp.toPx()))
+                drawText(r, topLeft = Offset(xInt(t) - r.size.width / 2f, base + 2.dp.toPx()))
             }
         }
         // needle
-        val nx = x(tenths)
-        drawRect(primary.copy(alpha = 0.16f), topLeft = Offset(nx - 7.dp.toPx(), 0f), size = Size(14.dp.toPx(), base))
+        val nx = xFloat(animatedTenths)
+        drawCircle(primary.copy(alpha = 0.18f), radius = 11.dp.toPx(), center = Offset(nx, base - 10.dp.toPx()))
+        drawCircle(primary.copy(alpha = 0.32f), radius = 6.dp.toPx(), center = Offset(nx, base - 10.dp.toPx()))
+        drawRect(primary.copy(alpha = 0.08f), topLeft = Offset(nx - 5.dp.toPx(), 0f), size = Size(10.dp.toPx(), base))
         drawLine(primary, Offset(nx, 0f), Offset(nx, base), strokeWidth = 2.6f)
         val tri = Path().apply {
             moveTo(nx - 6.dp.toPx(), base + 1.dp.toPx()); lineTo(nx + 6.dp.toPx(), base + 1.dp.toPx()); lineTo(nx, base - 8.dp.toPx()); close()
@@ -420,10 +421,9 @@ private fun FmDial(tenths: Int, stations: List<RadioStation>, onTune: (Int) -> U
 /** A round knob that turns with the frequency. Drag it sideways (or up and down) to tune finely. */
 @Composable
 private fun TuningKnob(tenths: Int, onStep: (Int) -> Unit) {
-    val cs = MaterialTheme.colorScheme
     val step by rememberUpdatedState(onStep)
-    val primary = glow(cs.primary)
-    val body = cs.surfaceVariant
+    val primary = RadioViolet
+    val body = Color(0xFF1E2340)
     Canvas(
         Modifier.size(104.dp).pointerInput(Unit) {
             var acc = 0f
@@ -438,8 +438,10 @@ private fun TuningKnob(tenths: Int, onStep: (Int) -> Unit) {
     ) {
         val c = center
         val r = size.minDimension / 2f
-        drawCircle(Brush.radialGradient(listOf(body.copy(alpha = 1f), Color.Black.copy(alpha = 0.55f)), center = c, radius = r), radius = r, center = c)
-        drawCircle(Color.White.copy(alpha = 0.12f), radius = r, center = c, style = Stroke(2f))
+        drawCircle(Color(0xFF080A1C), radius = r, center = c)
+        drawCircle(primary, radius = r * 0.88f, center = c)
+        drawCircle(Brush.radialGradient(listOf(body.copy(alpha = 1f), Color.Black.copy(alpha = 0.55f)), center = c, radius = r * 0.78f), radius = r * 0.78f, center = c)
+        drawCircle(Color.White.copy(alpha = 0.12f), radius = r * 0.78f, center = c, style = Stroke(2f))
         val angle = -135f + (tenths - FM_MIN).toFloat() / (FM_MAX - FM_MIN) * 270f
         // ridges around the rim
         rotate(angle, c) {
@@ -456,11 +458,11 @@ private fun TuningKnob(tenths: Int, onStep: (Int) -> Unit) {
 private fun RoundButton(label: String, description: String, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
+            Modifier.size(46.dp).clip(CircleShape)
+                .background(Color(0xFF383B78))
+                .border(1.dp, RadioViolet.copy(alpha = 0.45f), CircleShape)
                 .semantics { contentDescription = description }.clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
-        ) { Text(label, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface) }
+        ) { Text(label, fontSize = 20.sp, color = Color.White) }
     }
 }

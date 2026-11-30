@@ -8,6 +8,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.graphics.Canvas
 import android.util.LruCache
 import android.net.Uri
@@ -16,6 +18,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -38,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
 import java.net.URL
 
 const val CONTACT_EMAIL = "bakalico100@gmail.com"
@@ -91,6 +96,14 @@ fun Context.findActivity(): Activity? {
         c = c.baseContext
     }
     return null
+}
+
+fun hasInternetConnection(ctx: Context): Boolean {
+    val manager = ctx.getSystemService(ConnectivityManager::class.java) ?: return true
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
 
 fun toast(ctx: Context, msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
@@ -253,43 +266,104 @@ fun Sym(res: Int, size: Dp = 18.dp, tint: Color = LocalContentColor.current) {
     Icon(painterResource(res), contentDescription = null, tint = tint, modifier = Modifier.size(size))
 }
 
-/** The app logo, faint, in the middle of the background of a screen. */
+/** A faint, page-specific illustration in the middle of the screen background. */
 @Composable
-fun LogoWatermark() {
+fun PageWatermark(resource: Int, alpha: Float = 0.07f, verticalOffset: Dp = 0.dp) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Image(
-            painter = painterResource(R.drawable.ic_logo_watermark),
+            painter = painterResource(resource),
             contentDescription = null,
-            alpha = 0.07f,
-            modifier = Modifier.size(300.dp),
+            alpha = alpha,
+            modifier = Modifier.offset(y = verticalOffset).size(300.dp),
         )
     }
 }
 
-/** Downloads thumbnails from the web once and keeps the latest ones in memory. */
+@Composable
+fun LogoWatermark() {
+    PageWatermark(R.drawable.settings_watermark, alpha = 0.07f)
+}
+
+/** Keeps recent thumbnails in memory and on disk so returning to Home does not redownload them. */
 object ThumbCache {
     private val cache = LruCache<String, Bitmap>(80)
+    private val diskLock = Any()
+    private const val MAX_DISK_ENTRIES = 160
+    private const val MAX_DISK_BYTES = 48L * 1024 * 1024
+    private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
-    suspend fun get(url: String): Bitmap? {
+    suspend fun get(ctx: Context, url: String): Bitmap? {
         cache.get(url)?.let { return it }
         val bmp = withContext(Dispatchers.IO) {
             runCatching {
-                val c = URL(url).openConnection()
-                c.connectTimeout = 10_000
-                c.readTimeout = 10_000
-                c.getInputStream().use { BitmapFactory.decodeStream(it) }
+                val directory = File(ctx.applicationContext.filesDir, "thumbnail_cache")
+                val key = MessageDigest.getInstance("SHA-256")
+                    .digest(url.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val file = File(directory, "$key.img")
+                val diskBitmap = synchronized(diskLock) {
+                    if (!file.isFile) null else BitmapFactory.decodeFile(file.absolutePath).also {
+                        if (it == null) file.delete() else file.setLastModified(System.currentTimeMillis())
+                    }
+                }
+                if (diskBitmap != null) return@runCatching diskBitmap
+
+                val connection = URL(url).openConnection().apply {
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                }
+                if (connection.contentLength > MAX_IMAGE_BYTES) return@runCatching null
+                val bytes = connection.getInputStream().use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_IMAGE_BYTES) return@use null
+                        output.write(buffer, 0, read)
+                    }
+                    output.toByteArray()
+                } ?: return@runCatching null
+                val downloaded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (downloaded != null) {
+                    synchronized(diskLock) {
+                        if (!directory.exists()) directory.mkdirs()
+                        if (!file.exists()) {
+                            val temporary = File(directory, "$key-${Thread.currentThread().id}.tmp")
+                            temporary.writeBytes(bytes)
+                            if (!temporary.renameTo(file)) temporary.delete()
+                        }
+                        trimDiskCache(directory)
+                    }
+                }
+                downloaded
             }.getOrNull()
         }
         if (bmp != null) cache.put(url, bmp)
         return bmp
+    }
+
+    private fun trimDiskCache(directory: File) {
+        val files = directory.listFiles()?.filter(File::isFile)?.sortedBy(File::lastModified) ?: return
+        var totalBytes = files.sumOf(File::length)
+        var remaining = files.size
+        for (file in files) {
+            if (remaining <= MAX_DISK_ENTRIES && totalBytes <= MAX_DISK_BYTES) break
+            totalBytes -= file.length()
+            remaining--
+            file.delete()
+        }
     }
 }
 
 /** A thumbnail loaded from [url] (or shown straight from [bitmap] when we already have it). */
 @Composable
 fun RemoteThumb(url: String?, modifier: Modifier, bitmap: Bitmap? = null) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val loaded by produceState<Bitmap?>(bitmap, url, bitmap) {
-        if (bitmap == null && url != null) value = ThumbCache.get(url)
+        if (bitmap == null && url != null) value = ThumbCache.get(context, url)
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
         loaded?.let {

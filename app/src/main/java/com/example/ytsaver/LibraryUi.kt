@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -127,14 +128,20 @@ fun BulkAddToPlaylistDialog(count: Int, onCurrent: () -> Unit, onPlaylist: (Play
 
 /** Pick a playlist for these entries, or create a new one. */
 @Composable
-fun AddToPlaylistDialog(entries: List<PlEntry>, onNowPlaying: (() -> Unit)? = null, onDismiss: () -> Unit) {
+fun AddToPlaylistDialog(
+    entries: List<PlEntry>,
+    onNowPlaying: (() -> Unit)? = null,
+    allowedKinds: Set<String>? = null,
+    onDismiss: () -> Unit,
+) {
     val ctx = LocalContext.current
     val playlists by Library.playlists.collectAsStateWithLifecycle()
+    val visiblePlaylists = playlists.filter { allowedKinds == null || it.kind in allowedKinds }
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
-    var newKind by remember {
+    var newKind by remember(entries, allowedKinds) {
         mutableStateOf(
-            when {
+            allowedKinds?.firstOrNull() ?: when {
                 entries.all { it.localUri != null } -> KIND_LOCAL
                 entries.all { it.localUri == null } -> KIND_ONLINE
                 else -> KIND_MIXED
@@ -157,9 +164,6 @@ fun AddToPlaylistDialog(entries: List<PlEntry>, onNowPlaying: (() -> Unit)? = nu
         title = { Text(tr("Add to playlist", "إضافة إلى قائمة تشغيل")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (playlists.isEmpty() && !creating) {
-                    Text(tr("You have no playlists yet. Create one:", "ليس لديك قوائم تشغيل بعد. أنشئ واحدة:"), color = Muted)
-                }
                 if (onNowPlaying != null) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onNowPlaying(); onDismiss() }.padding(vertical = 8.dp, horizontal = 4.dp),
@@ -170,7 +174,10 @@ fun AddToPlaylistDialog(entries: List<PlEntry>, onNowPlaying: (() -> Unit)? = nu
                         Text(tr("Add to now playing", "إضافة إلى التشغيل الحالي"), fontWeight = FontWeight.SemiBold)
                     }
                 }
-                playlists.forEach { p ->
+                if (visiblePlaylists.isEmpty() && !creating) {
+                    Text(tr("No compatible playlists yet. Create one:", "لا توجد قوائم متوافقة بعد. أنشئ واحدة:"), color = Muted)
+                }
+                visiblePlaylists.forEach { p ->
                     val ok = entries.any { accepts(p.kind, it) }
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = ok) { addTo(p) }.padding(vertical = 8.dp, horizontal = 4.dp),
@@ -190,7 +197,7 @@ fun AddToPlaylistDialog(entries: List<PlEntry>, onNowPlaying: (() -> Unit)? = nu
                         label = { Text(tr("Playlist name", "اسم القائمة")) }, modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(KIND_LOCAL, KIND_ONLINE, KIND_MIXED).forEach { k ->
+                        (allowedKinds?.toList() ?: listOf(KIND_LOCAL, KIND_ONLINE, KIND_MIXED)).forEach { k ->
                             FilterChip(selected = newKind == k, onClick = { newKind = k }, label = { Text(kindLabel(k).substringBefore(" (").substringBefore("(").trim(), fontSize = 12.sp) })
                         }
                     }
@@ -380,7 +387,9 @@ fun PlaylistsScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
         coverDefault = { CoverStore.setMode(ctx, p.id, CoverStore.AUTO) },
     )
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 8.dp)) {
+    Box(Modifier.fillMaxSize()) {
+        PageWatermark(R.drawable.watermark_player, alpha = 0.1f)
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Sym(R.drawable.ic_queue_music, 24.dp, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
@@ -558,6 +567,7 @@ fun PlaylistsScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 
@@ -1013,7 +1023,25 @@ fun FavoritesScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
     // what is ticked, in the order shown (an item that is no longer a favorite drops out by itself)
     val chosen = shown.filter { it.key in selectedKeys }
 
-    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+        PageWatermark(R.drawable.watermark_player, alpha = 0.1f)
+        Column(
+            Modifier.fillMaxSize().pointerInput(sub, selectMode, audio.size, video.size) {
+                var drag = 0f
+                val threshold = 72.dp.toPx()
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { _, amount -> drag += amount },
+                    onDragEnd = {
+                        if (!selectMode && kotlin.math.abs(drag) >= threshold) {
+                            sub = if (drag < 0f) 1 else 0
+                            selectedKeys = emptySet()
+                        }
+                        drag = 0f
+                    },
+                    onDragCancel = { drag = 0f },
+                )
+            },
+        ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back", "رجوع")) }
             Text(
@@ -1067,7 +1095,7 @@ fun FavoritesScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box {
-                                RemoteThumb(e.thumbUrl, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
+                                FavoriteCover(e, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)), 24.dp)
                                 if (selectMode) Checkbox(checked = picked, onCheckedChange = { selectedKeys = if (picked) selectedKeys - e.key else selectedKeys + e.key }, modifier = Modifier.align(Alignment.TopStart))
                             }
                             Text(e.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1103,7 +1131,11 @@ fun FavoritesScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (selectMode) Checkbox(checked = picked, onCheckedChange = { toggle() })
-                                RemoteThumb(e.thumbUrl, Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)))
+                                FavoriteCover(
+                                    e,
+                                    Modifier.size(width = 150.dp, height = 88.dp).clip(RoundedCornerShape(8.dp)),
+                                    20.dp,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(e.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(
@@ -1187,6 +1219,7 @@ fun FavoritesScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                     Text(tr("Remove from favorites (${chosen.size})", "إزالة من المفضلة (${chosen.size})"), color = Red, maxLines = 1, fontSize = 13.sp)
                 }
             }
+        }
         }
     }
     addFor?.let { AddToPlaylistDialog(listOf(it)) { addFor = null } }

@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,9 +28,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * One link box in the Download tab. Every box has its own format + quality.
@@ -46,6 +50,10 @@ data class LinkRow(
 data class UiState(
     val phase: Phase = Phase.Idle,
     val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long? = null,
+    val etaSeconds: Long? = null,
+    val speedText: String = "",
     val message: String = "",
     val engineReady: Boolean = false,
     val paused: Boolean = false,
@@ -124,6 +132,8 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
 
     private val _searchPreview = MutableStateFlow(Prefs.searchPreview(app))
     val searchPreview: StateFlow<Boolean> = _searchPreview.asStateFlow()
+    private val _recommendationVideoPlayer = MutableStateFlow(Prefs.recommendationVideoPlayer(app))
+    val recommendationVideoPlayer: StateFlow<RecommendationVideoPlayer> = _recommendationVideoPlayer.asStateFlow()
     private val _historyThumbs = MutableStateFlow(Prefs.historyThumbs(app))
     val historyThumbs: StateFlow<Boolean> = _historyThumbs.asStateFlow()
 
@@ -141,6 +151,12 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         Prefs.setSearchPreview(app, v)
         _searchPreview.value = v
         if (!v) stopFeedPreview()
+        settingsChanged()
+    }
+
+    fun setRecommendationVideoPlayer(player: RecommendationVideoPlayer) {
+        Prefs.setRecommendationVideoPlayer(app, player)
+        _recommendationVideoPlayer.value = player
         settingsChanged()
     }
 
@@ -296,11 +312,32 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     fun playEntries(entries: List<PlEntry>, start: Int = 0) {
         if (entries.isEmpty()) return
         stopFeedPreview()
-        if (entries.any { it.localUri == null }) {
+        val selected = entries[start.coerceIn(0, entries.lastIndex)]
+        val youtubeUrl = selected.pageUrl
+            .takeIf { selected.localUri == null && FeedLoader.isYouTubeSource(it) }
+        val prewarmed = youtubeUrl?.let { FeedLoader.hasCachedPlayableStream(it, selected.isAudio) } == true
+        if (youtubeUrl != null) {
+            PlayerHolder.peek()?.pause()
+            FeedLoader.prioritizePlayableStream(youtubeUrl, selected.isAudio)
+            DownloadEngine.pause()
+        }
+        if (selected.localUri == null && !prewarmed) {
             toast(app, L.t("Preparing… streaming starts in a moment.", "جارٍ التحضير… سيبدأ البث بعد لحظة."))
         }
         pendingOpenPlayer = true
         PlaylistPlayer.play(app, entries, start)
+    }
+
+    fun playVideoRecommendation(item: FeedItem) {
+        when (Prefs.recommendationVideoPlayer(app)) {
+            RecommendationVideoPlayer.INTERNAL_BROWSER -> {
+                PlayerHolder.peek()?.pause()
+                openBrowser(item.url)
+            }
+            RecommendationVideoPlayer.INTERNAL_PLAYER -> {
+                playEntries(listOf(item.copy(isAudio = false).toEntry().copy(preferThumbArtwork = true)))
+            }
+        }
     }
 
     /** Adds a pasted link to a playlist, then fills in its title and picture. */
@@ -340,6 +377,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         .put("defQMp4", Prefs.prefQuality(app, Format.MP4))
         .put("autoHistory", _autoHistory.value)
         .put("searchPreview", _searchPreview.value)
+        .put("recommendationVideoPlayer", _recommendationVideoPlayer.value.value)
         .put("historyThumbs", _historyThumbs.value)
         .put("resumePlayback", _resumePlayback.value)
         .put("undoDelete", _undoDelete.value)
@@ -367,6 +405,11 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
             _defQuality.value = Prefs.prefQuality(app, _defFormat.value)
             if (o.has("autoHistory")) { val v = o.optBoolean("autoHistory"); Prefs.setAutoOpenHistory(app, v); _autoHistory.value = v }
             if (o.has("searchPreview")) { val v = o.optBoolean("searchPreview"); Prefs.setSearchPreview(app, v); _searchPreview.value = v }
+            if (o.has("recommendationVideoPlayer")) {
+                val player = RecommendationVideoPlayer.fromValue(o.optString("recommendationVideoPlayer"))
+                Prefs.setRecommendationVideoPlayer(app, player)
+                _recommendationVideoPlayer.value = player
+            }
             if (o.has("historyThumbs")) { val v = o.optBoolean("historyThumbs"); Prefs.setHistoryThumbs(app, v); _historyThumbs.value = v }
             if (o.has("resumePlayback")) { val v = o.optBoolean("resumePlayback"); Prefs.setResumePlayback(app, v); _resumePlayback.value = v }
             if (o.has("undoDelete")) { val v = o.optBoolean("undoDelete"); Prefs.setUndoDelete(app, v); _undoDelete.value = v }
@@ -462,6 +505,8 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     val state: StateFlow<UiState> = DownloadEngine.state.map { j ->
         UiState(
             phase = j.phase, progress = j.progress, message = j.message, engineReady = j.engineReady,
+            downloadedBytes = j.downloadedBytes, totalBytes = j.totalBytes,
+            etaSeconds = j.etaSeconds, speedText = j.speedText,
             paused = j.paused, updating = j.updating, currentTitle = j.currentTitle,
             activeKey = j.activeKey, finishedKeys = j.finishedKeys, badKeys = j.badKeys,
         )
@@ -523,11 +568,16 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     /** Puts a link (from the Search tab or the in-app browser) into the Download tab and shows that tab. */
-    fun sendToDownload(url: String, asMp3: Boolean = false) {
+    fun sendToDownload(url: String, asMp3: Boolean = false, quality: Int? = null, asMp4: Boolean = false) {
         val free = _rows.value.firstOrNull { !it.queued && it.text.isBlank() }?.id
         val id = free ?: run { addRow(); _rows.value.last().id }
         setRowText(id, url)
-        if (asMp3) setRowFormat(id, Format.MP3)
+        if (asMp3) {
+            setRowFormat(id, Format.MP3)
+            quality?.takeIf { it in qualityOptions(Format.MP3) }?.let { setRowQuality(id, it) }
+        } else if (asMp4) {
+            setRowFormat(id, Format.MP4)
+        }
         _tab.value = 1
     }
 
@@ -602,6 +652,553 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     private val _feed = MutableStateFlow(FeedState())
     val feed: StateFlow<FeedState> = _feed.asStateFlow()
     private var feedJob: Job? = null
+    private val initialRecommendations = RecommendationActivity.cachedRecommendations(app)
+    private val _recommendations = MutableStateFlow(initialRecommendations ?: HomeRecommendations())
+    val recommendations: StateFlow<HomeRecommendations> = _recommendations.asStateFlow()
+    private var recommendationJob: Job? = null
+    private val dismissedMusicRecommendationUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(RecommendationActivity.notInterestedKeys(app, RecommendationSearchChannel.MUSIC))
+    }
+    private val dismissedVideoRecommendationUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(RecommendationActivity.notInterestedKeys(app, RecommendationSearchChannel.VIDEO))
+    }
+
+    fun removeRecommendation(item: FeedItem, fromMusic: Boolean) {
+        val channel = if (fromMusic) RecommendationSearchChannel.MUSIC else RecommendationSearchChannel.VIDEO
+        RecommendationActivity.recordNotInterested(app, item, channel)
+        val dismissed = if (fromMusic) dismissedMusicRecommendationUrls else dismissedVideoRecommendationUrls
+        if (!dismissed.add(sourceId(item.url))) return
+        var removed = false
+        _recommendations.update { current ->
+            val items = if (fromMusic) current.music else current.videos
+            removed = items.any { it.url == item.url }
+            if (!removed) current
+            else if (fromMusic) current.copy(music = items.filterNot { it.url == item.url })
+            else current.copy(videos = items.filterNot { it.url == item.url })
+        }
+        if (!removed) return
+        RecommendationActivity.saveRecommendations(app, _recommendations.value)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val artistOrChannel = item.uploader.substringBefore(" • ").removeSuffix(" - Topic").trim()
+                .ifBlank { TrackArt.artistFromName(item.title).orEmpty().ifBlank { item.title } }
+            val currentItems = if (fromMusic) _recommendations.value.music else _recommendations.value.videos
+            val replacement = try {
+                if (fromMusic) {
+                    findMusicVideoReplacement(artistOrChannel, currentItems)
+                } else {
+                    val videoTopics = RecommendationActivity.topics(
+                        searches = RecommendationActivity.searches(app).take(8) +
+                            RecommendationActivity.moreLikeTopics(app, RecommendationSearchChannel.VIDEO),
+                        history = recommendationHistory(),
+                        playedUris = recommendationPlayed(),
+                        audio = false,
+                        limit = 4,
+                    )
+                    val activityQueries = RecommendationActivity.personalizedVideoQueries(videoTopics)
+                    val relatedQueries = RecommendationActivity.relatedVideoQueries(videoTopics, emptyList())
+                    val generalQueries = RecommendationActivity.nonMusicVideoQueries().shuffled().take(4)
+                    val activityResults = async {
+                        searchRecommendationVideos(
+                            activityQueries,
+                            SiteSpec("YouTube", "ytsearch", null, false),
+                            limit = 8,
+                        ).filterNotNull().flatten()
+                    }
+
+                    val relatedResults = async {
+                        searchRecommendationVideos(
+                            relatedQueries,
+                            SiteSpec("YouTube", "ytsearch", null, false),
+                            limit = 8,
+                        ).filterNotNull().flatten()
+                    }
+                    val generalResults = async {
+                        searchRecommendationVideos(
+                            generalQueries,
+                            SiteSpec("YouTube", "ytsearch", null, false),
+                            limit = 8,
+                        ).filterNotNull().flatten()
+                    }
+                    val activityVideos = activityResults.await()
+                        .map { it.copy(site = "YouTube", isAudio = false) }
+                        .filter {
+                            isYouTubeVideo(it) && RecommendationActivity.isNonMusicVideo(it) &&
+                                sourceId(it.url) !in dismissedVideoRecommendationUrls &&
+                                currentItems.none { existing -> existing.url == it.url }
+                        }
+                    val relatedVideos = relatedResults.await()
+                        .map { it.copy(site = "YouTube", isAudio = false) }
+                        .filter {
+                            isYouTubeVideo(it) && RecommendationActivity.isNonMusicVideo(it) &&
+                                sourceId(it.url) !in dismissedVideoRecommendationUrls &&
+                                currentItems.none { existing -> existing.url == it.url }
+                        }
+                    val generalVideos = generalResults.await()
+                        .map { it.copy(site = "YouTube", isAudio = false) }
+                        .filter {
+                            isYouTubeVideo(it) && RecommendationActivity.isNonMusicVideo(it) &&
+                                sourceId(it.url) !in dismissedVideoRecommendationUrls &&
+                                currentItems.none { existing -> existing.url == it.url }
+                        }
+                    interleaveVideoRecommendationSources(
+                        activity = interleaveRecommendationResults(listOf(activityVideos), limit = 17),
+                        related = interleaveRecommendationResults(listOf(relatedVideos), limit = 22),
+                        general = interleaveRecommendationResults(listOf(generalVideos), limit = 22),
+                    ).firstOrNull()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Recommendations", "Could not find a replacement recommendation", e)
+                null
+            }
+
+            withContext(Dispatchers.Main) {
+                if (replacement == null) {
+                    toast(app, L.t("No replacement recommendation was found.", "لم يتم العثور على اقتراح بديل."))
+                    return@withContext
+                }
+                _recommendations.update { current ->
+                    val items = if (fromMusic) current.music else current.videos
+                    if (fromMusic) {
+                        current.copy(music = RecommendationActivity.prependMusicRecommendations(items, listOf(replacement)))
+                    } else {
+                        current.copy(videos = RecommendationActivity.prependVideoRecommendations(items, listOf(replacement)))
+                    }
+                }
+                RecommendationActivity.saveRecommendations(app, _recommendations.value)
+            }
+        }
+    }
+
+    fun moreLikeThisRecommendation(item: FeedItem, fromMusic: Boolean) {
+        val channel = if (fromMusic) RecommendationSearchChannel.MUSIC else RecommendationSearchChannel.VIDEO
+        RecommendationActivity.recordMoreLikeThis(app, item, channel)
+        val topic = RecommendationActivity.feedbackTopic(item, channel)
+        refreshRecommendations(feedbackTopic = topic, feedbackChannel = channel)
+    }
+
+    fun clearRecommendationActivity() {
+        RecommendationActivity.clearRecommendationActivity(app)
+        dismissedMusicRecommendationUrls.clear()
+        dismissedVideoRecommendationUrls.clear()
+        _recommendations.value = HomeRecommendations(loading = true)
+        RecommendationActivity.saveRecommendations(app, _recommendations.value)
+        refreshRecommendations(forceFresh = true)
+        toast(
+            app,
+            L.t(
+                "Recommendation activity cleared. Your downloads and playback history are unchanged.",
+                "تم مسح نشاط التوصيات. لم تتغير التنزيلات أو سجل التشغيل.",
+            ),
+        )
+    }
+
+    private fun recommendationHistory(): List<HistoryItem> {
+        val since = RecommendationActivity.recommendationActivitySince(app)
+        return HistoryStore.items.value.filter { it.timeMillis >= since }
+    }
+
+    private fun recommendationPlayed(): List<String> =
+        PlayLog.recent(app, 40, RecommendationActivity.recommendationActivitySince(app))
+
+    private fun isYouTubeVideo(item: FeedItem): Boolean {
+        val host = hostOf(item.url).removePrefix("www.")
+        return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+    }
+
+    private suspend fun findMusicVideoReplacement(
+        artistOrChannel: String,
+        currentItems: List<FeedItem>,
+    ): FeedItem? {
+        val existingTrackKeys = currentItems.map(RecommendationActivity::musicTrackKey).toSet()
+        return searchRecommendationVideos(
+            listOf("$artistOrChannel official music video"),
+            SiteSpec("YouTube", "ytsearch", null, false),
+            limit = 8,
+        ).filterNotNull().flatten()
+            .let { filterRelevantSearchResults(artistOrChannel, it) }
+            .let(RecommendationActivity::musicVideoRecommendations)
+            .firstOrNull {
+                isYouTubeVideo(it) &&
+                    sourceId(it.url) !in dismissedMusicRecommendationUrls &&
+                    currentItems.none { existing -> existing.url == it.url } &&
+                    RecommendationActivity.musicTrackKey(it) !in existingTrackKeys
+            }
+    }
+
+    /**
+     * Keep Home recommendations in the ViewModel so changing pages does not discard results.
+     * Search refreshes only the matching shelf; Home pull refreshes both with recent-upload filters.
+     */
+    fun refreshRecommendations(
+        searchQuery: String? = null,
+        searchedTitle: String? = null,
+        searchItems: List<FeedItem> = emptyList(),
+        forceFresh: Boolean = false,
+        feedbackTopic: String? = null,
+        feedbackChannel: RecommendationSearchChannel? = null,
+    ) {
+        recommendationJob?.cancel()
+        val rawSearchTopic = searchQuery?.trim()?.takeIf(String::isNotBlank)?.takeIf { parseLinks(it).isEmpty() }
+        val searchChannel = rawSearchTopic?.let { RecommendationActivity.classifySearch(it, searchItems) } ?: feedbackChannel
+        val searchedMusicTopics = rawSearchTopic?.let {
+            RecommendationActivity.searchedMusicTopics(it, searchItems)
+        }.orEmpty()
+        searchQuery?.let { query ->
+            val storedQuery = if (searchChannel != null) {
+                RecommendationActivity.persistedSearchQuery(query, searchChannel)
+            } else {
+                query
+            }
+            RecommendationActivity.recordSearch(app, storedQuery)
+        }
+        searchedMusicTopics.forEach { topic ->
+            RecommendationActivity.recordSearch(
+                app,
+                RecommendationActivity.persistedSearchQuery(topic, RecommendationSearchChannel.MUSIC),
+            )
+        }
+        val searchTopic = rawSearchTopic ?: feedbackTopic?.trim()?.takeIf(String::isNotBlank)
+        val channelScoped = searchQuery != null || feedbackChannel != null
+        val refreshMusic =
+            !channelScoped || searchChannel == RecommendationSearchChannel.MUSIC || searchedMusicTopics.isNotEmpty()
+        val refreshVideos = !channelScoped || searchChannel == RecommendationSearchChannel.VIDEO
+        val titleToExclude = searchedTitle?.trim()?.takeIf(String::isNotBlank) ?: rawSearchTopic
+        val saved = recommendationHistory()
+        val searches = RecommendationActivity.searches(app)
+        val played = recommendationPlayed()
+        val likedMusicTopics = RecommendationActivity.moreLikeTopics(app, RecommendationSearchChannel.MUSIC)
+        val likedVideoTopics = RecommendationActivity.moreLikeTopics(app, RecommendationSearchChannel.VIDEO)
+        val musicTopics = (searchedMusicTopics + likedMusicTopics + RecommendationActivity.musicVideoTopics(searches, saved, played, limit = 6))
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .take(6)
+        val musicActivityQueries = RecommendationActivity.activityMusicVideoQueries(musicTopics)
+        val videoActivityTopics = (likedVideoTopics + RecommendationActivity.topics(
+            searches = searches.take(8),
+            history = saved,
+            playedUris = played,
+            audio = false,
+            limit = 4,
+        )).distinctBy { it.lowercase(Locale.ROOT) }.take(4)
+        val videoActivityQueries = RecommendationActivity.activityVideoQueries(videoActivityTopics)
+        val region = Locale.getDefault().country.takeIf { it.matches(Regex("[A-Za-z]{2}")) }?.uppercase(Locale.ROOT) ?: "US"
+        val musicQueries = if (musicTopics.isEmpty()) {
+            listOf("أغاني عربية رائجة فيديو كليب رسمي", "Top Arabic songs official music videos")
+        } else {
+            musicTopics.map { "$it official music video" }
+        }
+        val musicSearchTopics = when {
+            searchChannel == RecommendationSearchChannel.MUSIC -> listOfNotNull(searchTopic)
+            else -> searchedMusicTopics
+        }
+        val searchMusicQueries = musicSearchTopics.flatMap { topic ->
+            listOf(
+                topic to "$topic official music videos from artist channel",
+                topic to "songs by $topic and similar artists official music videos",
+            )
+        }
+        val searchVideoQueries = searchTopic
+            ?.takeIf { searchChannel == RecommendationSearchChannel.VIDEO }
+            ?.let { listOf("فيديوهات عربية وبرامج ومقابلات عن $it -music -songs -lyrics -remix -concert -karaoke -nasheed") }
+            .orEmpty()
+        val videoQueries = RecommendationActivity.nonMusicVideoQueries(region)
+        val youtube = SiteSpec("YouTube", "ytsearch", null, false)
+        fun freshQueries(queries: List<String>) =
+            if (forceFresh) RecommendationActivity.recentUploadQueries(queries) else queries
+
+        _recommendations.update {
+            it.copy(
+                loading = true,
+                musicFailed = if (refreshMusic) false else it.musicFailed,
+                videosFailed = if (refreshVideos) false else it.videosFailed,
+            )
+        }
+        recommendationJob = viewModelScope.launch(Dispatchers.IO) {
+            var videoJob: Job? = null
+            try {
+                withTimeoutOrNull(20_000L) { DownloadEngine.state.first { it.engineReady } }
+                if (refreshVideos) videoJob = launch {
+                    refreshVideoRecommendations(
+                        queries = freshQueries(videoQueries),
+                        activityTopics = videoActivityTopics,
+                        activityQueries = freshQueries(videoActivityQueries),
+                        searchTopic = searchTopic,
+                        titleToExclude = titleToExclude,
+                        searchQueries = freshQueries(searchVideoQueries),
+                        youtube = youtube,
+                        mixEvergreen = forceFresh,
+                        feedbackChannel = feedbackChannel,
+                    )
+                }
+                if (refreshMusic) {
+                    val directMusicSearch = async {
+                        searchRecommendationVideos(freshQueries(musicQueries), youtube, limit = 5)
+                    }
+                    val activityMusicSearch = async {
+                        searchRecommendationVideos(freshQueries(musicActivityQueries), youtube, limit = 5)
+                    }
+                    val searchMusicSearch = async {
+                        searchRecommendationVideos(freshQueries(searchMusicQueries.map { it.second }), youtube, limit = 5)
+                    }
+                    val evergreenMusicSearch = async {
+                        if (forceFresh) {
+                            searchRecommendationVideos(
+                                musicQueries + musicActivityQueries + searchMusicQueries.map { it.second },
+                                youtube,
+                                limit = 2,
+                            )
+                                .filterNotNull()
+                                .flatten()
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    val searchResults = directMusicSearch.await()
+                    val activitySearchResults = activityMusicSearch.await()
+                    val searchRelatedResults = searchMusicSearch.await()
+                    val directMusicCandidates = searchResults.mapIndexedNotNull { index, results ->
+                        val topic = musicTopics.getOrNull(index)
+                        results.orEmpty()
+                            .let { candidates ->
+                                if (topic.isNullOrBlank()) candidates
+                                else filterRelevantSearchResults(topic, candidates)
+                            }
+                            .filter {
+                                isYouTubeVideo(it) && RecommendationActivity.isMusicVideoCandidate(it) &&
+                                    sourceId(it.url) !in dismissedMusicRecommendationUrls
+                            }
+                            .map {
+                                it.copy(
+                                    site = "YouTube",
+                                    isAudio = false,
+                                    recommendationReason = if (forceFresh) "recent" else if (musicTopics.isEmpty()) "discovery" else "activity",
+                                )
+                            }
+                            .take(5)
+                            .takeIf { it.isNotEmpty() }
+                    }.flatten()
+                    val activityMusicCandidates = activitySearchResults.mapIndexedNotNull { index, results ->
+                        val topic = musicTopics.getOrNull(index) ?: return@mapIndexedNotNull null
+                        results.orEmpty()
+                            .let { filterRelevantSearchResults(topic, it) }
+                            .filter {
+                                isYouTubeVideo(it) && RecommendationActivity.isMusicVideoCandidate(it) &&
+                                    sourceId(it.url) !in dismissedMusicRecommendationUrls
+                            }
+                            .map { it.copy(recommendationReason = if (forceFresh) "recent" else "activity") }
+                            .take(5)
+                            .takeIf { it.isNotEmpty() }
+                    }.flatten()
+                    val searchRelatedMusicCandidates = searchRelatedResults.mapIndexedNotNull { index, results ->
+                        val topic = searchMusicQueries.getOrNull(index)?.first ?: return@mapIndexedNotNull null
+                        results.orEmpty()
+                            .let { filterRelevantSearchResults(topic, it) }
+                            .filter {
+                                isYouTubeVideo(it) && RecommendationActivity.isMusicVideoCandidate(it) &&
+                                    sourceId(it.url) !in dismissedMusicRecommendationUrls
+                            }
+                            .map {
+                                it.copy(
+                                    recommendationReason = when {
+                                        forceFresh -> "recent"
+                                        feedbackChannel == RecommendationSearchChannel.MUSIC -> "feedback"
+                                        else -> "search"
+                                    },
+                                )
+                            }
+                            .take(5)
+                            .takeIf { it.isNotEmpty() }
+                    }.flatten()
+                    val recentMusicCandidates = interleaveRecommendationResults(
+                        listOf(directMusicCandidates, activityMusicCandidates, searchRelatedMusicCandidates),
+                        limit = 60,
+                    ).filter { RecommendationActivity.hasDifferentTitle(it, titleToExclude) }
+                    val evergreenMusicCandidates = evergreenMusicSearch.await()
+                        .filter {
+                            isYouTubeVideo(it) && RecommendationActivity.isMusicVideoCandidate(it) &&
+                                sourceId(it.url) !in dismissedMusicRecommendationUrls &&
+                                RecommendationActivity.hasDifferentTitle(it, titleToExclude)
+                        }
+                        .map {
+                            it.copy(
+                                site = "YouTube",
+                                isAudio = false,
+                                recommendationReason = if (musicTopics.isEmpty()) "discovery" else "related",
+                            )
+                        }
+                    val musicCandidates = if (forceFresh) {
+                        RecommendationActivity.mixRecommendationFreshness(
+                            recentMusicCandidates,
+                            evergreenMusicCandidates,
+                            limit = 60,
+                        )
+                    } else {
+                        recentMusicCandidates
+                    }
+                    val musicVideos = RecommendationActivity.musicVideoRecommendations(musicCandidates, limit = 20)
+                    _recommendations.update { current ->
+                        current.copy(
+                            music = RecommendationActivity.prependMusicRecommendations(
+                                current.music.filterNot { sourceId(it.url) in dismissedMusicRecommendationUrls },
+                                musicVideos,
+                            ),
+                            musicFailed = musicVideos.isEmpty(),
+                            loading = true,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("Recommendations", "Failed to refresh music recommendations", e)
+                if (refreshMusic) {
+                    _recommendations.update { current ->
+                        current.copy(
+                            music = RecommendationActivity.prependMusicRecommendations(
+                                current.music.filterNot { sourceId(it.url) in dismissedMusicRecommendationUrls },
+                                emptyList(),
+                            ),
+                            musicFailed = true,
+                            loading = true,
+                        )
+                    }
+                }
+            }
+            videoJob?.join()
+            _recommendations.update { it.copy(loading = false) }
+            RecommendationActivity.saveRecommendations(app, _recommendations.value)
+        }
+    }
+
+    private suspend fun refreshVideoRecommendations(
+        queries: List<String>,
+        activityTopics: List<String>,
+        activityQueries: List<String>,
+        searchTopic: String?,
+        titleToExclude: String?,
+        searchQueries: List<String>,
+        youtube: SiteSpec,
+        mixEvergreen: Boolean,
+        feedbackChannel: RecommendationSearchChannel?,
+    ) {
+        try {
+            val videos = coroutineScope {
+                val activitySearch = async {
+                    searchRecommendationVideos(activityQueries, youtube, limit = 2)
+                }
+                val generalSearch = async { searchRecommendationVideos(queries, youtube, limit = 2) }
+                val relatedSearch = async { searchRecommendationVideos(searchQueries, youtube, limit = 8) }
+                val evergreenSearch = async {
+                    if (mixEvergreen) {
+                        searchRecommendationVideos(queries + activityQueries + searchQueries, youtube, limit = 1)
+                            .filterNotNull()
+                            .flatten()
+                    } else {
+                        emptyList()
+                    }
+                }
+                val activityCandidates = activitySearch.await().mapIndexedNotNull { index, results ->
+                    val topic = activityTopics.getOrNull(index) ?: return@mapIndexedNotNull null
+                    results.orEmpty()
+                        .let { filterRelevantSearchResults(topic, it) }
+                        .map { it.copy(recommendationReason = if (mixEvergreen) "recent" else "activity") }
+                        .takeIf { it.isNotEmpty() }
+                }.flatten()
+                val generalCandidates = interleaveRecommendationResults(
+                    generalSearch.await().filterNotNull(),
+                    limit = 20,
+                ).map { it.copy(recommendationReason = if (mixEvergreen) "recent" else "discovery") }
+                val relatedCandidates = relatedSearch.await().mapNotNull { results ->
+                    val topic = searchTopic ?: return@mapNotNull null
+                    results.orEmpty()
+                        .let { filterRelevantSearchResults(topic, it) }
+                        .map {
+                            it.copy(
+                                recommendationReason = when {
+                                    mixEvergreen -> "recent"
+                                    feedbackChannel == RecommendationSearchChannel.VIDEO -> "feedback"
+                                    else -> "search"
+                                },
+                            )
+                        }
+                        .takeIf { it.isNotEmpty() }
+                }.flatten()
+                val activityVideos =
+                    RecommendationActivity.nonMusicVideoRecommendations(activityCandidates, limit = 8)
+                val generalVideos =
+                    RecommendationActivity.nonMusicVideoRecommendations(generalCandidates, limit = 20)
+                val relatedVideos =
+                    RecommendationActivity.nonMusicVideoRecommendations(relatedCandidates, limit = 8)
+                val mixed = interleaveVideoRecommendationSources(
+                    activity = activityVideos,
+                    related = relatedVideos,
+                    general = generalVideos,
+                    limit = activityVideos.size + relatedVideos.size + generalVideos.size,
+                )
+                    .filterNot { sourceId(it.url) in dismissedVideoRecommendationUrls }
+                    .filter { RecommendationActivity.hasDifferentTitle(it, titleToExclude) }
+                val recentVideos = RecommendationActivity.nonMusicVideoRecommendations(mixed, limit = 60)
+                val evergreenVideos = RecommendationActivity.nonMusicVideoRecommendations(
+                    evergreenSearch.await()
+                        .filterNot { sourceId(it.url) in dismissedVideoRecommendationUrls }
+                        .filter { RecommendationActivity.hasDifferentTitle(it, titleToExclude) }
+                        .map { it.copy(recommendationReason = if (activityTopics.isEmpty()) "discovery" else "related") },
+                    limit = 60,
+                )
+                val combined = if (mixEvergreen) {
+                    RecommendationActivity.mixRecommendationFreshness(recentVideos, evergreenVideos, limit = 60)
+                } else {
+                    recentVideos
+                }
+                RecommendationActivity.nonMusicVideoRecommendations(combined, limit = 20)
+            }
+            _recommendations.update { current ->
+                current.copy(
+                    videos = RecommendationActivity.prependVideoRecommendations(
+                        current.videos.filterNot { sourceId(it.url) in dismissedVideoRecommendationUrls },
+                        videos,
+                    ),
+                    videosFailed = videos.isEmpty(),
+                )
+            }
+            RecommendationActivity.saveRecommendations(app, _recommendations.value)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("Recommendations", "Failed to refresh video recommendations", e)
+            _recommendations.update { current ->
+                current.copy(
+                    videos = RecommendationActivity.prependVideoRecommendations(
+                        current.videos.filterNot { sourceId(it.url) in dismissedVideoRecommendationUrls },
+                        emptyList(),
+                    ),
+                    videosFailed = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun searchRecommendationVideos(
+        queries: List<String>,
+        site: SiteSpec,
+        limit: Int = 5,
+    ): List<List<FeedItem>?> =
+        coroutineScope {
+            queries.map { query ->
+                async {
+                    try {
+                        FeedLoader.searchSiteTimed(site, query, limit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("Recommendations", "Video search failed for: $query", e)
+                        null
+                    }
+                }
+            }.map { it.await() }
+        }
 
     fun setFeedQuery(q: String) { _feed.update { it.copy(query = q) } }
 
@@ -676,8 +1273,13 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     private var previewJob: Job? = null
 
     fun playFeedPreview(url: String) {
+        _feed.value.previewUrl?.takeIf { it != url }?.let(FeedLoader::cancelPreviewStream)
         previewJob?.cancel()
         PlayerHolder.peek()?.pause()          // don't talk over the music / video player
+        if (FeedLoader.isYouTubeSource(url)) {
+            FeedLoader.prioritizePreviewStream(url)
+            DownloadEngine.pause()
+        }
         _feed.update { it.copy(previewUrl = url, previewStream = null, previewLoading = true, previewFailed = false) }
         previewJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -696,6 +1298,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun stopFeedPreview() {
+        _feed.value.previewUrl?.let(FeedLoader::cancelPreviewStream)
         previewJob?.cancel()
         _feed.update {
             if (it.previewUrl == null) it
@@ -724,9 +1327,11 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         if (q.isEmpty()) return
         feedJob?.cancel()
         previewJob?.cancel()
+        recommendationJob?.cancel()
         val link = parseLinks(q).firstOrNull()
         val limit = _searchLimit.value
-        val sites = if (link != null) listOf(LINK_SITE) else SEARCH_SITES.map { it.label }
+        val searchSites = SEARCH_SITES.sortedBy { it.label != "YouTube" }
+        val sites = if (link != null) listOf(LINK_SITE) else searchSites.map { it.label }
         _feed.update {
             it.copy(
                 loading = true, items = emptyList(), message = "", searched = true, searchedQuery = q,
@@ -741,13 +1346,20 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
                 if (link != null) {
                     val items = try { FeedLoader.search(q) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                     publishSite(LINK_SITE, items?.map { it.copy(site = siteLabelOf(it.url), isAudio = guessIsAudio(it.url)) }, false)
+                    val searchResult = items?.firstOrNull()
+                    refreshRecommendations(
+                        searchQuery = searchResult?.let { it.uploader.takeIf(String::isNotBlank) ?: it.title },
+                        searchedTitle = searchResult?.title,
+                        searchItems = items.orEmpty(),
+                    )
                 } else {
                     coroutineScope {
-                        SEARCH_SITES.forEach { spec ->
+                        searchSites.forEach { spec ->
                             launch {
                                 // each website has its own time limit: a slow one never holds the others back
                                 val res = FeedLoader.searchSiteTimed(spec, q, limit)
-                                publishSite(spec.label, res, res != null && res.size >= limit)
+                                val relevant = res?.let { filterRelevantSearchResults(q, it) }
+                                publishSite(spec.label, relevant, res != null && res.size >= limit)
                             }
                         }
                     }
@@ -768,6 +1380,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
                     )
                 }
             }
+            if (link == null) refreshRecommendations(q, searchItems = _feed.value.items)
         }
     }
 
@@ -789,7 +1402,8 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
                             val res = FeedLoader.searchSiteTimed(spec, q, newLimit)
                             _feed.update { cur ->
                                 val old = cur.siteResults[spec.label].orEmpty()
-                                val merged = if (res == null) old else (old + res).distinctBy { it.url }
+                                val relevant = res?.let { filterRelevantSearchResults(q, it) }
+                                val merged = if (relevant == null) old else (old + relevant).distinctBy { it.url }
                                 // a failed try can be repeated; a try that brought nothing new means the end of that website
                                 val more = res == null || (merged.size > old.size && res.size >= newLimit)
                                 val results = cur.siteResults + (spec.label to merged)
@@ -1013,7 +1627,24 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     private val _playerOpen = MutableStateFlow(false)
     val playerOpen: StateFlow<Boolean> = _playerOpen.asStateFlow()
 
-    fun openPlayer() { stopFeedPreview(); _playerOpen.value = true }
+    fun openPlayer() {
+        stopFeedPreview()
+        if (Radio.isRadioPlaying()) {
+            _tab.value = 4
+            _browserUrl.value = null
+            _settingsOpen.value = false
+            VaultStore.screenOpen.value = false
+            _favoritesOpen.value = false
+            _playlistsOpen.value = false
+            _detectorOpen.value = false
+            _notesOpen.value = false
+            _expandId.value = null
+            _playerOpen.value = false
+            _radioOpen.value = true
+        } else {
+            _playerOpen.value = true
+        }
+    }
     fun closePlayer() { _playerOpen.value = false }
 
     fun playNow(items: List<HistoryItem>, start: Int = 0) {
@@ -1035,6 +1666,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     @Volatile var appInForeground = false
 
     init {
+        FeedLoader.initialize(app)
         // open the player once a playlist's first track is ready
         viewModelScope.launch {
             PlayerHolder.entries.collect {
@@ -1060,10 +1692,10 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         viewModelScope.launch(Dispatchers.IO) {
             HistoryStore.load(app)
             NotificationStore.load(app)
-            if (DownloadEngine.ensureInit(app)) {
-                // every time the app is opened: bring the download engine up to date automatically
+            if (DownloadEngine.ensureInit(app) && Prefs.engineStale(app)) {
+                // Avoid replacing the engine on every launch; streaming and downloads use it too.
                 if (DownloadEngine.updateEngine(app, auto = true)) Prefs.setFirstUpdateDone(app)
-                else if (Prefs.engineStale(app)) {
+                else {
                     NotificationStore.addOnce(
                         app, "ENGINE_NEEDS_UPDATE",
                         L.t("Engine update recommended", "يُنصح بتحديث المحرك"),
@@ -1073,13 +1705,19 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
                     )
                 }
             }
+            if (initialRecommendations == null || initialRecommendations.music.none { !it.isAudio }) {
+                refreshRecommendations()
+            }
         }
         // When a download finishes while the app is on screen, jump to the History tab
         viewModelScope.launch {
             var last = Phase.Idle
             DownloadEngine.state.collect { s ->
                 if (s.phase == Phase.Done && last != Phase.Done && appInForeground && _autoHistory.value) _tab.value = 2
-                if (last == Phase.Working && s.phase != Phase.Working) finishRun(s)
+                if (last == Phase.Working && s.phase != Phase.Working) {
+                    finishRun(s)
+                    if (s.phase == Phase.Done && s.okKeys.any { it !in s.badKeys }) refreshRecommendations()
+                }
                 last = s.phase
             }
         }
@@ -1137,6 +1775,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     /** Hands links to the download service. Works while another download is running: they join the queue. */
     private fun startDownload(ready: List<PendingLink>): Boolean {
         if (ready.isEmpty()) return false
+        recommendationJob?.cancel()
         val wasWorking = state.value.phase == Phase.Working
         if (!wasWorking) DownloadEngine.markStarting() // blocks double taps until the service takes over
         try {

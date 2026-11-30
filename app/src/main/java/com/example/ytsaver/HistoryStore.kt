@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -20,6 +21,14 @@ data class HistoryItem(
     val location: String,    // e.g. "Downloads/MediaSaver"
     val uri: String,         // MediaStore uri of the saved file
     val sourceUrl: String,
+    val artworkUrl: String? = null,
+    val uploader: String = "",
+    val preferArtworkUrl: Boolean = false,
+    val isMusicRecommendation: Boolean = false,
+    /** Direct stream components for online playback; empty for locally stored media. */
+    val streamUrls: List<String> = emptyList(),
+    /** Source video heights advertised by yt-dlp for this online item. */
+    val availableVideoQualities: List<Int> = emptyList(),
 )
 
 fun formatSize(b: Long): String =
@@ -36,6 +45,24 @@ fun sourceId(url: String): String {
 /** Preview frames of downloaded videos, taken from the file itself and kept in memory. */
 object VideoThumbs {
     private val cache = android.util.LruCache<String, android.graphics.Bitmap>(60)
+    private val gate = kotlinx.coroutines.sync.Semaphore(3)
+
+    /** For the lists: waits in a small queue (cancelled when the row scrolls away) and survives low memory. */
+    suspend fun loadQueued(ctx: Context, uri: String): android.graphics.Bitmap? {
+        cache.get(uri)?.let { return it }
+        return gate.withPermit {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    load(ctx, uri)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {      // includes OutOfMemoryError
+                    cache.evictAll()
+                    null
+                }
+            }
+        }
+    }
 
     /** Blocking: run on a background thread. Null when the file is gone or has no picture. */
     fun load(ctx: Context, uri: String): android.graphics.Bitmap? {
@@ -108,6 +135,10 @@ object HistoryStore {
                     location = o.optString("location"),
                     uri = o.optString("uri"),
                     sourceUrl = o.optString("url"),
+                    artworkUrl = o.optString("artwork").takeIf { it.startsWith("http") },
+                    uploader = o.optString("uploader"),
+                    preferArtworkUrl = o.optBoolean("preferArtworkUrl"),
+                    isMusicRecommendation = o.optBoolean("isMusicRecommendation"),
                 )
             }
         } catch (_: Exception) {
@@ -180,7 +211,10 @@ object HistoryStore {
                     JSONObject()
                         .put("name", it.name).put("format", it.format).put("quality", it.quality)
                         .put("size", it.sizeBytes).put("time", it.timeMillis)
-                        .put("location", it.location).put("uri", it.uri).put("url", it.sourceUrl),
+                        .put("location", it.location).put("uri", it.uri).put("url", it.sourceUrl)
+                        .put("artwork", it.artworkUrl.orEmpty()).put("uploader", it.uploader)
+                        .put("preferArtworkUrl", it.preferArtworkUrl)
+                        .put("isMusicRecommendation", it.isMusicRecommendation),
                 )
             }
             f.writeText(arr.toString())

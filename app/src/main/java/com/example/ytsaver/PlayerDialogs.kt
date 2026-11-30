@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.net.URLEncoder
 
 @Composable
 fun SleepTimerDialog(onClose: () -> Unit) {
@@ -104,10 +103,3 @@ fun EqualizerDialog(onClose: () -> Unit) {
         confirmButton = { TextButton(onClick = onClose) { Text(tr("Close", "إغلاق")) } },
     )
 }
-
-/**
- * Lyrics: instead of copying lyrics into the app (they are copyrighted), the song is searched on the web in the in-app
- * browser, so the lyrics are read on the site that is licensed to show them.
- */
-fun lyricsSearchUrl(songName: String): String =
-    "https://www.google.com/search?q=" + URLEncoder.encode(prettyName(songName) + " lyrics", "UTF-8")

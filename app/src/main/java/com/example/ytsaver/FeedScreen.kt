@@ -3,10 +3,15 @@ package com.example.ytsaver
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitHorizontalDragOrCancellation
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -56,23 +62,115 @@ import androidx.media3.common.PlaybackException
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
 /** First tab (Search): search by video name or link, plus shortcuts that open video apps in the in-app browser. */
 @Composable
-fun FeedTab(vm: DownloaderViewModel) {
+fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
+    val ctx = LocalContext.current
     val feed by vm.feed.collectAsStateWithLifecycle()
     val previewOn by vm.searchPreview.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
+    val shown = feed.siteFilter?.let { f -> feed.siteResults[f].orEmpty() } ?: feed.items
+    val resultKeys = remember(shown) { shown.map { it.url }.toSet() }
+    val listState = rememberLazyListState()
+    val backToHome by rememberUpdatedState(onBackToHome)
+    // Keep ownership above the lazy list so scrolling an active result out of view doesn't stop playback.
+    val previewPlayer = remember(ctx.applicationContext) {
+        ExoPlayer.Builder(ctx.applicationContext)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2_000, 20_000, 400, 800)
+                    .build(),
+            )
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+    var previewPlayerFailed by remember { mutableStateOf(false) }
+    var previewFullscreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(feed.previewUrl, feed.previewStream) {
+        previewPlayerFailed = false
+        val stream = feed.previewStream
+        if (feed.previewUrl == null || stream == null) {
+            previewPlayer.playWhenReady = false
+            previewPlayer.stop()
+            previewPlayer.clearMediaItems()
+            previewFullscreen = false
+        } else {
+            stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
+            val factory = PlayerHolder.youtubeMediaSourceFactory(ctx)
+            val sources = stream.urls.map { factory.createMediaSource(MediaItem.fromUri(it)) }
+            if (sources.isEmpty()) {
+                previewPlayerFailed = true
+            } else {
+                val source = if (sources.size > 1) MergingMediaSource(*sources.toTypedArray()) else sources.single()
+                previewPlayer.setMediaSource(source)
+                previewPlayer.prepare()
+                previewPlayer.playWhenReady = true
+            }
+        }
+    }
+
+    DisposableEffect(previewPlayer) {
+        val window = ctx.findActivity()?.window
+        fun keepAwake() {
+            val on = previewPlayer.playWhenReady &&
+                (previewPlayer.isPlaying || previewPlayer.playbackState == Player.STATE_BUFFERING)
+            if (on) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                previewPlayerFailed = true
+                keepAwake()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) = keepAwake()
+            override fun onPlaybackStateChanged(playbackState: Int) = keepAwake()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = keepAwake()
+        }
+        previewPlayer.addListener(listener)
+        keepAwake()
+        onDispose {
+            previewPlayer.removeListener(listener)
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            previewPlayer.release()
+        }
+    }
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier.fillMaxSize().pointerInput(resultKeys) {
+            val threshold = 72.dp.toPx()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startedOnResult = listState.layoutInfo.visibleItemsInfo.any { item ->
+                    val y = down.position.y
+                    resultKeys.any { it == item.key } &&
+                        y >= item.offset.toFloat() &&
+                        y < (item.offset + item.size).toFloat()
+                }
+                if (startedOnResult) return@awaitEachGesture
+
+                var drag = 0f
+                val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                    drag = change.position.x - down.position.x
+                    change.consume()
+                }
+                var previous = start ?: return@awaitEachGesture
+                while (true) {
+                    val change = awaitHorizontalDragOrCancellation(previous.id) ?: break
+                    drag += change.position.x - previous.position.x
+                    change.consume()
+                    previous = change
+                }
+                if (abs(drag) >= threshold) backToHome()
+            }
+        },
         contentPadding = PaddingValues(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -147,15 +245,22 @@ fun FeedTab(vm: DownloaderViewModel) {
                 )
             }
         }
-        val shown = feed.siteFilter?.let { f -> feed.siteResults[f].orEmpty() } ?: feed.items
         items(shown, key = { it.url }) { item ->
+            LaunchedEffect(item.url) {
+                if (FeedLoader.isYouTubeSource(item.url)) FeedLoader.prefetchPreviewStream(item.url)
+            }
             FeedResult(
                 item = item,
                 previewEnabled = previewOn,
                 feed = feed,
+                previewPlayer = previewPlayer,
+                previewPlayerFailed = previewPlayerFailed,
+                previewFullscreen = previewFullscreen,
+                onFullscreen = { previewFullscreen = true },
                 onPlay = { vm.playFeedPreview(item.url) },
                 onStop = vm::stopFeedPreview,
                 onDownload = { vm.sendToDownload(item.url) },
+                onDownloadMp3 = { vm.sendToDownload(item.url, asMp3 = true, quality = 192) },
             )
         }
 
@@ -174,6 +279,9 @@ fun FeedTab(vm: DownloaderViewModel) {
                 }
             }
         }
+    }
+    if (previewFullscreen && feed.previewStream != null) {
+        FullscreenVideoDialog(previewPlayer) { previewFullscreen = false }
     }
 }
 
@@ -481,9 +589,14 @@ private fun FeedResult(
     item: FeedItem,
     previewEnabled: Boolean,
     feed: FeedState,
+    previewPlayer: Player,
+    previewPlayerFailed: Boolean,
+    previewFullscreen: Boolean,
+    onFullscreen: () -> Unit,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onDownload: () -> Unit,
+    onDownloadMp3: () -> Unit,
 ) {
     val previewing = previewEnabled && feed.previewUrl == item.url
     val ctx = LocalContext.current
@@ -491,6 +604,7 @@ private fun FeedResult(
     LaunchedEffect(item.url) { if (item.durationSec <= 0) DurationCache.ensure(item.url) }
     val durationSec = if (item.durationSec > 0) item.durationSec else DurationCache.get(item.url)
     var addOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(14.dp),
@@ -511,13 +625,17 @@ private fun FeedResult(
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = Color.White)
                             Text(tr("Loading preview…", "جارٍ تحميل المعاينة…"), color = Color.White, fontSize = 12.sp)
                         }
-                        feed.previewFailed || feed.previewStream == null -> Text(
-                            tr("This video can't be previewed. You can still send it to the Download tab.",
-                                "لا يمكن معاينة هذا الفيديو. ما زال بإمكانك إرساله إلى تبويب التنزيل."),
+                        feed.previewFailed || previewPlayerFailed || feed.previewStream == null -> Text(
+                            if (!hasInternetConnection(ctx)) {
+                                tr("No internet connection.", "لا يوجد اتصال بالإنترنت.")
+                            } else {
+                                tr("This video can't be previewed. You can still send it to the Download tab.",
+                                    "لا يمكن معاينة هذا الفيديو. ما زال بإمكانك إرساله إلى تبويب التنزيل.")
+                            },
                             color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.padding(16.dp),
                         )
-                        else -> InlinePreviewPlayer(feed.previewStream, Modifier.fillMaxSize())
+                        else -> InlinePreviewPlayer(previewPlayer, previewFullscreen, onFullscreen, Modifier.fillMaxSize())
                     }
                     IconButton(onClick = { openCast(ctx) }, modifier = Modifier.align(Alignment.TopStart)) {
                         Sym(R.drawable.ic_tv, 24.dp, tint = Color.White)
@@ -527,31 +645,24 @@ private fun FeedResult(
                     }
                 }
             }
+            if (!previewing && !item.isAudio) {
+                FeedThumbnail(
+                    item = item,
+                    durationSec = durationSec,
+                    previewEnabled = previewEnabled,
+                    onPlay = onPlay,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!previewing) {
-                    Box(Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(10.dp))) {
-                        RemoteThumb(url = item.thumbUrl, bitmap = item.thumb, modifier = Modifier.fillMaxSize())
-                        val badge = formatDuration(durationSec)
-                        if (badge.isNotEmpty()) {
-                            Text(
-                                badge, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
-                                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            )
-                        }
-                        if (previewEnabled) {
-                            Box(
-                                Modifier.fillMaxSize().clickable(onClick = onPlay),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
-                                    contentAlignment = Alignment.Center,
-                                ) { Sym(R.drawable.ic_play, 22.dp, tint = Color.White) }
-                            }
-                        }
-                    }
+                if (!previewing && item.isAudio) {
+                    FeedThumbnail(
+                        item = item,
+                        durationSec = durationSec,
+                        previewEnabled = previewEnabled,
+                        onPlay = onPlay,
+                        modifier = Modifier.size(112.dp),
+                    )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (item.site.isNotBlank()) Text(item.site, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -564,6 +675,26 @@ private fun FeedResult(
             // like (Favorites), add to a playlist, download: on every result
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HeartButton(item.toEntry(), 40.dp)
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                        Sym(R.drawable.ic_more, 22.dp, tint = Muted)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (item.isAudio) tr("Download as MP3", "تنزيل بصيغة MP3")
+                                    else tr("Send to download", "إرسال إلى التنزيل"),
+                                )
+                            },
+                            leadingIcon = { Sym(R.drawable.ic_download, 20.dp) },
+                            onClick = {
+                                menuOpen = false
+                                if (item.isAudio) onDownloadMp3() else onDownload()
+                            },
+                        )
+                    }
+                }
                 OutlinedButton(
                     onClick = { addOpen = true },
                     shape = RoundedCornerShape(10.dp),
@@ -591,6 +722,36 @@ private fun FeedResult(
 }
 
 @Composable
+private fun FeedThumbnail(
+    item: FeedItem,
+    durationSec: Long,
+    previewEnabled: Boolean,
+    onPlay: () -> Unit,
+    modifier: Modifier,
+) {
+    Box(modifier.clip(RoundedCornerShape(10.dp))) {
+        RemoteThumb(url = item.thumbUrl, bitmap = item.thumb, modifier = Modifier.fillMaxSize())
+        val badge = formatDuration(durationSec)
+        if (badge.isNotEmpty()) {
+            Text(
+                badge, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+        if (previewEnabled) {
+            Box(Modifier.fillMaxSize().clickable(onClick = onPlay), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center,
+                ) { Sym(R.drawable.ic_play, 22.dp, tint = Color.White) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SiteChips(feed: FeedState, vm: DownloaderViewModel) {
     val order = SEARCH_SITES.map { it.label } + LINK_SITE
     // only websites that really returned results get a filter; the ones still searching, failed or empty are left out
@@ -614,86 +775,21 @@ private fun SiteChips(feed: FeedState, vm: DownloaderViewModel) {
     }
 }
 
-/**
- * A small player that lives only inside the result card. It is separate from the app's main player,
- * so it never opens another screen, popup or the full player. Released as soon as the card closes.
- */
+/** The inline view attaches to the Search page's preview player only while this result row is visible. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun InlinePreviewPlayer(stream: StreamInfo, modifier: Modifier) {
-    val ctx = LocalContext.current
-    var failed by remember(stream) { mutableStateOf(false) }
-    val player = remember(stream) {
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-        stream.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { http.setUserAgent(it.value) }
-        http.setDefaultRequestProperties(stream.headers.filterKeys { !it.equals("User-Agent", true) })
-        val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx.applicationContext, http))
-        val sources = stream.urls.map { factory.createMediaSource(MediaItem.fromUri(it)) }
-        ExoPlayer.Builder(ctx.applicationContext)
-            // starts playing after half a second of picture instead of the default 2.5 s
-            .setLoadControl(
-                androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(2_000, 20_000, 400, 800)
-                    .build(),
-            )
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .apply {
-                // picture + sound arrive as two streams on YouTube: play them together
-                if (sources.size > 1) setMediaSource(MergingMediaSource(*sources.toTypedArray()))
-                else setMediaSource(sources[0])
-                prepare()
-                playWhenReady = true
+private fun InlinePreviewPlayer(player: Player, fullscreen: Boolean, onFullscreen: () -> Unit, modifier: Modifier) {
+    AndroidView(
+        factory = { c ->
+            (android.view.LayoutInflater.from(c).inflate(R.layout.preview_player_view, null) as PlayerView).apply {
+                this.player = player
+                useController = true
+                keepScreenOn = true
+                setFullscreenButtonClickListener { onFullscreen() }
             }
-    }
-    // the screen stays awake while the preview is playing or buffering, and may sleep again when it is paused or closed
-    DisposableEffect(player) {
-        val window = ctx.findActivity()?.window
-        fun keepAwake() {
-            val on = player.playWhenReady && (player.isPlaying || player.playbackState == Player.STATE_BUFFERING)
-            if (on) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        val l = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) { failed = true; keepAwake() }
-            override fun onIsPlayingChanged(isPlaying: Boolean) = keepAwake()
-            override fun onPlaybackStateChanged(playbackState: Int) = keepAwake()
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = keepAwake()
-        }
-        player.addListener(l)
-        keepAwake()
-        onDispose {
-            player.removeListener(l)
-            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            player.release()
-        }
-    }
-    var fullscreen by remember(stream) { mutableStateOf(false) }
-    if (failed) {
-        Text(
-            tr("Preview couldn't be played. You can still send it to the Download tab.",
-                "تعذّر تشغيل المعاينة. ما زال بإمكانك إرساله إلى تبويب التنزيل."),
-            color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
-            modifier = modifier.padding(16.dp),
-        )
-    } else {
-        AndroidView(
-            factory = { c ->
-                (android.view.LayoutInflater.from(c).inflate(R.layout.preview_player_view, null) as PlayerView).apply {
-                    this.player = player
-                    useController = true
-                    keepScreenOn = true
-                    setFullscreenButtonClickListener { fullscreen = true }   // shows the fullscreen button
-                }
-            },
-            // while fullscreen the picture belongs to the fullscreen view; the card takes it back afterwards
-            update = { it.player = if (fullscreen) null else player },
-            modifier = modifier,
-        )
-        if (fullscreen) FullscreenVideoDialog(player) { fullscreen = false }
-    }
+        },
+        update = { it.player = if (fullscreen) null else player },
+        onRelease = { it.player = null },
+        modifier = modifier,
+    )
 }

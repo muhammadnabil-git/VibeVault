@@ -23,6 +23,21 @@ class SmartPlaylistsTest {
         assertEquals(listOf(v), lists["video"]!!.items)
     }
 
+    @Test fun quranIsExcludedFromAllMusicAndHasItsOwnPlaylist() {
+        val song = item("song.mp3", "MP3")
+        val recitation = item("Surah Al-Baqarah.mp3", "MP3")
+        val lists = SmartPlaylists.build(listOf(song, recitation), now).associateBy { it.id }
+        assertEquals(listOf(song), lists["music"]!!.items)
+        assertEquals(listOf(recitation), lists["quran"]!!.items)
+    }
+
+    @Test fun oldLibraryShowsLatestAddedInsteadOfAnEmptyWeekPlaylist() {
+        val old = item("old.mp3", time = now - 30 * day)
+        val latest = SmartPlaylists.build(listOf(old), now).first { it.id == "new" }
+        assertEquals("Latest added", latest.en)
+        assertEquals(listOf(old), latest.items)
+    }
+
     @Test fun emptyListsAreLeftOut() {
         val lists = SmartPlaylists.build(listOf(item("a.mp3", "MP3", time = now)), now)
         assertFalse(lists.any { it.id == "video" })

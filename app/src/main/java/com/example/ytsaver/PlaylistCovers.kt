@@ -132,10 +132,10 @@ private suspend fun coverBitmaps(ctx: Context, entries: List<PlEntry>, max: Int)
         if (out.size >= max) break
         val url = e.thumbUrl?.takeIf { it.isNotBlank() }
         if (url != null && url in seen) continue
-        var bmp: Bitmap? = url?.let { ThumbCache.get(it) }
+        var bmp: Bitmap? = url?.let { ThumbCache.get(ctx, it) }
         if (bmp == null && e.localUri != null) {
             val u = e.localUri
-            bmp = withContext(Dispatchers.IO) { VideoThumbs.load(ctx, u) }
+            bmp = VideoThumbs.loadQueued(ctx, u)
         }
         if (bmp != null) {
             out += bmp

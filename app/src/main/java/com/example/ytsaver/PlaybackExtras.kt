@@ -212,6 +212,7 @@ object EqualizerController {
 
 object PlayLog {
     private const val KEY = "recently_played"
+    private const val CHANNEL_COUNTS_KEY = "played_channel_counts"
     private const val MAX = 40
 
     @Synchronized
@@ -221,10 +222,33 @@ object PlayLog {
         val list = read(ctx).filterNot { it.first == first.uri }.toMutableList()
         list.add(0, first.uri to System.currentTimeMillis())
         write(ctx, list.take(MAX))
+        recordChannel(ctx, first.uploader)
     }
 
     @Synchronized
-    fun recent(ctx: Context, n: Int): List<String> = read(ctx).take(n).map { it.first }
+    fun recordChannel(ctx: Context, uploader: String) {
+        val channel = uploader.trim().take(120)
+        if (channel.isBlank()) return
+        val key = channel.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        if (key.isBlank()) return
+        val counts = readChannelCounts(ctx)
+        val previous = counts[key]
+        val count = previous?.second?.coerceAtMost(Int.MAX_VALUE - 1)?.plus(1) ?: 1
+        counts[key] = (previous?.first ?: channel) to count
+        val values = JSONArray()
+        counts.entries.sortedByDescending { it.value.second }.take(200).forEach { (normalized, value) ->
+            values.put(JSONObject().put("key", normalized).put("name", value.first).put("count", value.second))
+        }
+        Prefs.putStr(ctx.applicationContext, CHANNEL_COUNTS_KEY, values.toString())
+    }
+
+    @Synchronized
+    fun topChannels(ctx: Context, limit: Int = 3): List<String> =
+        readChannelCounts(ctx).values.sortedByDescending { it.second }.take(limit.coerceAtLeast(0)).map { it.first }
+
+    @Synchronized
+    fun recent(ctx: Context, n: Int, afterMillis: Long = 0L): List<String> =
+        read(ctx).asSequence().filter { it.second >= afterMillis }.take(n).map { it.first }.toList()
 
     @Synchronized
     fun clear(ctx: Context) = Prefs.putStr(ctx, KEY, null)
@@ -235,6 +259,19 @@ object PlayLog {
     } catch (e: Exception) {
         emptyList()
     }
+
+    private fun readChannelCounts(ctx: Context): MutableMap<String, Pair<String, Int>> = runCatching {
+        val values = JSONArray(Prefs.str(ctx.applicationContext, CHANNEL_COUNTS_KEY) ?: "[]")
+        buildMap {
+            for (index in 0 until values.length()) {
+                val value = values.optJSONObject(index) ?: continue
+                val key = value.optString("key").takeIf(String::isNotBlank) ?: continue
+                val name = value.optString("name").takeIf(String::isNotBlank) ?: continue
+                val count = value.optInt("count").coerceAtLeast(0)
+                put(key, name to count)
+            }
+        }.toMutableMap()
+    }.getOrDefault(mutableMapOf())
 
     private fun write(ctx: Context, list: List<Pair<String, Long>>) {
         val a = JSONArray()

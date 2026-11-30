@@ -22,6 +22,8 @@ data class PlEntry(
     val localUri: String?,        // the downloaded file on this phone, if there is one
     val isAudio: Boolean,
     val site: String,
+    val preferThumbArtwork: Boolean = false,
+    val isMusicRecommendation: Boolean = false,
 ) {
     /** Same media = same key: the saved file when we have one, otherwise the web link. */
     val key: String get() = localUri ?: pageUrl
@@ -75,9 +77,9 @@ fun guessIsAudio(url: String): Boolean {
 }
 
 fun HistoryItem.toEntry() = PlEntry(
-    title = prettyName(name), uploader = "", durationSec = 0L, thumbUrl = null,
+    title = prettyName(name), uploader = uploader, durationSec = 0L, thumbUrl = artworkUrl,
     pageUrl = sourceUrl, localUri = uri, isAudio = format == "MP3",
-    site = siteLabelOf(sourceUrl),
+    site = siteLabelOf(sourceUrl), isMusicRecommendation = isMusicRecommendation,
 )
 
 fun FeedItem.toEntry() = PlEntry(
@@ -88,12 +90,15 @@ fun FeedItem.toEntry() = PlEntry(
 private fun PlEntry.toJson(): JSONObject = JSONObject()
     .put("title", title).put("uploader", uploader).put("dur", durationSec)
     .put("thumb", thumbUrl ?: "").put("page", pageUrl).put("local", localUri ?: "")
-    .put("audio", isAudio).put("site", site)
+    .put("audio", isAudio).put("site", site).put("preferThumbArtwork", preferThumbArtwork)
+    .put("isMusicRecommendation", isMusicRecommendation)
 
 private fun entryOf(o: JSONObject) = PlEntry(
     title = o.optString("title"), uploader = o.optString("uploader"), durationSec = o.optLong("dur"),
     thumbUrl = o.optString("thumb").ifBlank { null }, pageUrl = o.optString("page"),
     localUri = o.optString("local").ifBlank { null }, isAudio = o.optBoolean("audio"), site = o.optString("site"),
+    preferThumbArtwork = o.optBoolean("preferThumbArtwork"),
+    isMusicRecommendation = o.optBoolean("isMusicRecommendation"),
 )
 
 private class Snap(

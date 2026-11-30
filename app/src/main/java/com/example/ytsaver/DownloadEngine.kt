@@ -26,6 +26,10 @@ enum class Phase { Idle, Working, Done, Error }
 data class JobState(
     val phase: Phase = Phase.Idle,
     val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long? = null,
+    val etaSeconds: Long? = null,
+    val speedText: String = "",
     val message: String = "",
     val engineReady: Boolean = false,
     val paused: Boolean = false,
@@ -65,6 +69,46 @@ fun qualityOptions(f: Format): List<Int> =
 fun defaultQuality(f: Format): Int = if (f == Format.MP3) 320 else 720
 
 fun qualityLabel(f: Format, q: Int): String = if (f == Format.MP3) "$q kbps" else "${q}p"
+
+internal data class DownloadProgressDetails(val downloadedBytes: Long?, val totalBytes: Long?)
+
+internal fun parseDownloadProgressDetails(line: String?, percentage: Float): DownloadProgressDetails {
+    if (line.isNullOrBlank()) return DownloadProgressDetails(null, null)
+
+    val size = """([\d.]+)\s*([KMGT]?i?B)"""
+    val exactProgress = Regex("""$size\s+of\s+~?$size""", RegexOption.IGNORE_CASE).find(line)
+    if (exactProgress != null) {
+        val downloaded = parseTransferSize(exactProgress.groupValues[1], exactProgress.groupValues[2])
+        val total = parseTransferSize(exactProgress.groupValues[3], exactProgress.groupValues[4])
+        if (downloaded != null && total != null) {
+            return DownloadProgressDetails(downloaded.coerceAtMost(total), total)
+        }
+    }
+
+    val totalMatch = Regex(
+        """\d+(?:\.\d+)?%\s+of\s+~?$size""",
+        RegexOption.IGNORE_CASE,
+    ).find(line) ?: return DownloadProgressDetails(null, null)
+    val total = parseTransferSize(totalMatch.groupValues[1], totalMatch.groupValues[2])
+        ?: return DownloadProgressDetails(null, null)
+    val downloaded = (total * (percentage.coerceIn(0f, 100f) / 100.0)).toLong()
+    return DownloadProgressDetails(downloaded.coerceAtMost(total), total)
+}
+
+private fun parseTransferSize(amount: String, unit: String): Long? {
+    val value = amount.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+    val prefixPower = when (unit.firstOrNull()?.uppercaseChar()) {
+        'K' -> 1
+        'M' -> 2
+        'G' -> 3
+        'T' -> 4
+        else -> 0
+    }
+    val base = if (unit.contains("i", ignoreCase = true)) 1024.0 else 1000.0
+    return (value * Math.pow(base, prefixPower.toDouble()))
+        .takeIf { it <= Long.MAX_VALUE.toDouble() }
+        ?.toLong()
+}
 
 object DownloadEngine {
     private const val PROCESS_ID = "ytsaver"
@@ -221,6 +265,7 @@ object DownloadEngine {
         _state.update {
             it.copy(
                 phase = Phase.Working, progress = 0f, message = L.t("Starting…", "جارٍ البدء…"),
+                downloadedBytes = 0L, totalBytes = null, etaSeconds = null, speedText = "",
                 paused = false, currentTitle = "", savedNames = emptyList(),
                 activeKey = "", finishedKeys = emptySet(), okKeys = emptySet(), badKeys = emptySet(),
             )
@@ -337,7 +382,8 @@ object DownloadEngine {
                 lastQuality = t.quality
                 _state.update {
                     it.copy(
-                        progress = 0f, currentTitle = t.title, activeKey = key,
+                        progress = 0f, downloadedBytes = 0L, totalBytes = null, etaSeconds = null, speedText = "",
+                        currentTitle = t.title, activeKey = key,
                         message = prefix + L.t("Starting…", "جارٍ البدء…"),
                     )
                 }
@@ -652,14 +698,20 @@ object DownloadEngine {
         }
         processing = false
         YoutubeDL.getInstance().execute(req, PROCESS_ID) { p, eta, line ->
+            val newStream = processing && p < 100f
             processing = p >= 100f      // drops back to false when the next stream (audio after video) starts
             // speed comes from yt-dlp's own progress line: "[download]  45.2% of 10MiB at 1.20MiB/s ETA 00:05"
-            val speed = SPEED_RE.find(line ?: "")?.groupValues?.get(1)?.let { prettySpeed(it) }
-            val left = if (eta > 0) formatEta(eta) else null
+            val details = parseDownloadProgressDetails(line, p)
+            val speed = SPEED_RE.find(line ?: "")?.groupValues?.get(1)?.let(::prettySpeed)
+            val left = eta.takeIf { it > 0L }?.let(::formatEta)
             val extra = listOfNotNull(speed, left?.let { L.t("$it left", "متبقي $it") }).joinToString(" · ")
             _state.update {
                 it.copy(
                     progress = p.coerceIn(0f, 100f) / 100f,
+                    downloadedBytes = details.downloadedBytes ?: if (newStream) 0L else it.downloadedBytes,
+                    totalBytes = details.totalBytes ?: if (newStream) null else it.totalBytes,
+                    etaSeconds = eta.takeIf { seconds -> seconds > 0L },
+                    speedText = speed.orEmpty(),
                     message = prefix + if (p >= 100f) L.t("Processing…", "جارٍ المعالجة…")
                     else L.t("Downloading ", "جارٍ التنزيل ") + "${p.coerceAtLeast(0f).toInt()}%" +
                         (if (extra.isNotEmpty()) "\n$extra" else ""),

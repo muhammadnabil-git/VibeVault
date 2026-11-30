@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -43,7 +44,7 @@ class PictureSource(val id: String, val en: String, val ar: String, val enNote: 
  */
 object LiveWallpaper {
     val sources = listOf(
-        PictureSource("photo", "Random Photos", "صور عشوائية", "A random high-quality photograph (Picsum)", "صورة عشوائية عالية الجودة (Picsum)"),
+        PictureSource("photo", "Random Photos", "صور عشوائية", "A random high-quality photograph (Unsplash)", "صورة عشوائية عالية الجودة (Unsplash)"),
     )
 
     /** When the picture changes: 0 = every time the app opens (at least 10 minutes apart), 24 = once a day, -1 = keep the current one. */
@@ -52,6 +53,15 @@ object LiveWallpaper {
 
     private const val UA = "VibeVault/7.7 (live pictures)"
     private const val FILE = "live_picture.jpg"
+    private val photos = listOf(
+        "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1080&h=1920&q=85",
+        "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1080&h=1920&q=85",
+    )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     private var started = false
@@ -155,6 +165,29 @@ object LiveWallpaper {
         }
     }
 
+    /** Copies the currently stored live picture to a destination chosen by the user. */
+    fun exportPicture(ctx: Context, uri: android.net.Uri) {
+        val app = ctx.applicationContext
+        scope.launch {
+            try {
+                val source = File(app.filesDir, FILE)
+                if (!source.isFile) throw java.io.IOException("No live picture is available")
+                val output = app.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw java.io.IOException("Could not open the destination")
+                source.inputStream().use { input -> output.use { input.copyTo(it) } }
+                withContext(Dispatchers.Main) {
+                    toast(app, L.t("Live picture exported.", "تم تصدير الصورة الحية."))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    toast(app, L.t("Couldn't export the live picture.", "تعذّر تصدير الصورة الحية."))
+                }
+            }
+        }
+    }
+
     /** Uses a picture from the phone as the background. It stays ("Keep") until a new picture is asked for. */
     fun importPicture(ctx: Context, uri: android.net.Uri) {
         val app = ctx.applicationContext
@@ -229,11 +262,21 @@ object LiveWallpaper {
         }
     }
 
-    private fun fetch(@Suppress("UNUSED_PARAMETER") src: String): Pair<Bitmap, String> = photo()
+    private fun fetch(src: String): Pair<Bitmap, String> = when (src) {
+        "photo" -> photo()
+        else -> throw java.io.IOException("Unknown live picture source")
+    }
 
     private fun photo(): Pair<Bitmap, String> {
-        val bmp = picture("https://picsum.photos/1080/1920.jpg?random=${System.currentTimeMillis()}") ?: throw java.io.IOException("Picsum gave no picture")
-        return bmp to "Picsum"
+        for (url in photos.shuffled().take(3)) {
+            val bmp = try {
+                picture(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp != null) return bmp to "Unsplash"
+        }
+        throw java.io.IOException("Unsplash gave no picture")
     }
 }
 
