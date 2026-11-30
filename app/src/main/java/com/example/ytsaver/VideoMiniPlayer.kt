@@ -2,6 +2,7 @@ package com.example.ytsaver
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,6 +25,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import kotlin.math.abs
 
 enum class VideoMiniSource {
     PLAYER,
@@ -40,6 +43,30 @@ fun videoMiniSourceAfterHome(
     searchPreviewPlaying -> VideoMiniSource.SEARCH_PREVIEW
     playerVideoPlaying -> VideoMiniSource.PLAYER
     else -> null
+}
+
+fun Modifier.dismissOnSwipe(onDismiss: () -> Unit): Modifier = pointerInput(onDismiss) {
+    var dragX = 0f
+    var dragY = 0f
+    val threshold = 56.dp.toPx()
+    detectDragGestures(
+        onDragStart = {
+            dragX = 0f
+            dragY = 0f
+        },
+        onDragEnd = {
+            if (maxOf(abs(dragX), abs(dragY)) >= threshold) onDismiss()
+        },
+        onDragCancel = {
+            dragX = 0f
+            dragY = 0f
+        },
+        onDrag = { change, amount ->
+            dragX += amount.x
+            dragY += amount.y
+            change.consume()
+        },
+    )
 }
 
 @Composable
@@ -66,7 +93,7 @@ fun MiniVideoWindow(
             ) {
                 Text(
                     title.ifBlank { tr("Now playing", "قيد التشغيل") },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).dismissOnSwipe(onDismiss),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -79,6 +106,7 @@ fun MiniVideoWindow(
                     Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = Color.White)
                 }
             }
+
             AndroidView(
                 factory = { context ->
                     PlayerView(context).apply {
@@ -95,4 +123,26 @@ fun MiniVideoWindow(
             )
         }
     }
+}
+
+@Composable
+@OptIn(UnstableApi::class)
+fun MiniVideoPipContent(
+    player: Player,
+    modifier: Modifier = Modifier,
+) {
+    AndroidView(
+        factory = { context ->
+            PlayerView(context).apply {
+                this.player = player
+                useController = true
+                controllerShowTimeoutMs = 2500
+                controllerHideOnTouch = true
+                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            }
+        },
+        update = { it.player = player },
+        onRelease = { it.player = null },
+        modifier = modifier,
+    )
 }
