@@ -4,4 +4,5 @@
     <color name="vv_deep_blue">#202C4C</color>
     <color name="vv_violet">#8B83FF</color>
     <color name="vv_turquoise">#51D8D1</color>
+    <color name="launcher_icon_background">#07185E</color>
 </resources>

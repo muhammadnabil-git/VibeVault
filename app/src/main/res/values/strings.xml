@@ -10,7 +10,7 @@
     <string name="widget_description_square">Now playing card with controls</string>
     <string name="widget_description_round">One-tap play / pause button</string>
     <string name="widget_description_quick">Now playing and quick shortcuts</string>
-    <string name="widget_q_identify">Identify</string>
+    <string name="widget_q_radar">Radar</string>
     <string name="widget_q_radio">Radio</string>
     <string name="widget_q_search">Search</string>
     <string name="widget_q_media">Media</string>

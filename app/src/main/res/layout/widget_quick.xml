@@ -19,7 +19,7 @@
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_logo_vv" />
+            android:src="@drawable/vv_concept_icon" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -84,7 +84,7 @@
         android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/q_identify"
+            android:id="@+id/q_radar"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="3dp"
@@ -106,7 +106,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxLines="1"
-                android:text="@string/widget_q_identify"
+                android:text="@string/widget_q_radar"
                 android:textColor="#FFFFFF"
                 android:textSize="10sp" />
         </LinearLayout>
