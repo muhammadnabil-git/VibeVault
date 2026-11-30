@@ -50,8 +50,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,8 +65,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -536,6 +540,8 @@ fun BrowserScreen(
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
     val chromeVer = remember { chromeVersion(ctx) }
@@ -564,8 +570,13 @@ fun BrowserScreen(
     var songBusy by remember { mutableStateOf(false) }
     var songChoice by remember { mutableStateOf<SongPage?>(null) }
     var videoPlaying by remember { mutableStateOf(false) }
+    var miniDragOffset by remember { mutableStateOf(IntOffset.Zero) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
+    val inPictureInPicture = (ctx as? android.app.Activity)?.isInPictureInPictureMode == true
+    val miniMinX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
+    val miniMinY = with(density) { -(configuration.screenHeightDp.dp - 184.dp - 48.dp).toPx().roundToInt() }
+    val miniDismissThreshold = with(density) { 120.dp.toPx() }
 
     val customCb = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
     val blankPoster = remember { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
@@ -838,7 +849,10 @@ fun BrowserScreen(
 
     // the address bar follows the page, unless the user is typing in it
     LaunchedEffect(current, addrFocused) { if (!addrFocused) addr = TextFieldValue(current) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { web.onPause(); CookieManager.getInstance().flush() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        if (!videoPlaying && !miniModeNow && !inPictureInPicture) web.onPause()
+        CookieManager.getInstance().flush()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { web.onResume() }
     DisposableEffect(Unit) {
         onDispose {
@@ -861,22 +875,35 @@ fun BrowserScreen(
 
     Box(
         modifier.then(
+            if (miniMode && !inPictureInPicture) Modifier.offset { miniDragOffset } else Modifier,
+        ).then(
             if (miniMode) Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .border(BorderStroke(1.dp, Color(0xFFE53935)), RoundedCornerShape(16.dp))
+                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(16.dp))
             else Modifier,
         ),
     ) {
         if (miniMode) {
             AndroidView(factory = { web }, modifier = Modifier.fillMaxSize().background(Color.Black))
             Row(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xCCB71C1C)).padding(horizontal = 8.dp),
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
+                    .padding(horizontal = 8.dp)
+                    .then(
+                        if (!inPictureInPicture) Modifier.dragMiniVideoWindow(
+                            onDrag = { x, y ->
+                                miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY)
+                            },
+                            onDismiss = onClose,
+                            dismissThreshold = miniDismissThreshold,
+                        ) else Modifier,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     pageTitle.ifBlank { hostOf(current) },
-                    Modifier.weight(1f).dismissOnSwipe(onClose),
-                    color = Color.White,
+                    Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onPrimary,
                     maxLines = 1,
                     fontSize = 12.sp,
                 )
@@ -903,11 +930,11 @@ fun BrowserScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.width(5.dp).height(14.dp).background(Color.White, RoundedCornerShape(1.dp)))
-                            Box(Modifier.width(5.dp).height(14.dp).background(Color.White, RoundedCornerShape(1.dp)))
+                            Box(Modifier.width(5.dp).height(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(1.dp)))
+                            Box(Modifier.width(5.dp).height(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(1.dp)))
                         }
                     } else {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
                 TextButton(
@@ -917,10 +944,10 @@ fun BrowserScreen(
                     },
                     contentPadding = PaddingValues(horizontal = 4.dp),
                 ) {
-                    Text(tr("Open", "فتح"), color = Color.White, fontSize = 11.sp)
+                    Text(tr("Open", "فتح"), color = MaterialTheme.colorScheme.onPrimary, fontSize = 11.sp)
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = Color.White)
+                    Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         } else {
