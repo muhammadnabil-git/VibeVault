@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -200,7 +201,7 @@ class SwipeController(
 
 @Composable
 @OptIn(UnstableApi::class)
-fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
+fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Unit) {
     val ctx = LocalContext.current
     val activity = remember(ctx) { ctx.findActivity() }
     val player = remember { PlayerHolder.get(ctx) }
@@ -404,6 +405,9 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = onClose) { Text(tr("← Back", "رجوع")) }
+                IconButton(onClick = onHome) {
+                    Icon(Icons.Filled.Home, contentDescription = tr("Home", "الرئيسية"))
+                }
                 Text(title, maxLines = 1, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (!showVideo) {
                     IconButton(

@@ -29,6 +29,8 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -69,6 +74,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import java.net.URI
@@ -76,6 +82,20 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 private const val SEARCH_URL = "https://www.google.com/search?q="
+private const val MINI_VIDEO_MODE_JS = """(function(){
+    var videos=Array.from(document.querySelectorAll('video'));
+    var active=videos.find(function(v){return !v.paused&&!v.ended;})||videos.find(function(v){return v.dataset.vvMini;});
+    videos.forEach(function(v){delete v.dataset.vvMini;});
+    if(active)active.dataset.vvMini='1';
+    var s=document.getElementById('__vv_mini_video_style');
+    if(!s){s=document.createElement('style');s.id='__vv_mini_video_style';document.head.appendChild(s);}
+    s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
+})()"""
+private const val RESTORE_VIDEO_MODE_JS = """(function(){
+    var s=document.getElementById('__vv_mini_video_style');
+    if(s)s.remove();
+    document.querySelectorAll('video[data-vv-mini]').forEach(function(v){delete v.dataset.vvMini;});
+})()"""
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -504,7 +524,16 @@ private fun startFileDownload(ctx: Context, url: String, userAgent: String?, dis
  * Find a video, then tap Download: the current page link goes to the Download tab.
  */
 @Composable
-fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit) {
+fun BrowserScreen(
+    vm: DownloaderViewModel,
+    startUrl: String,
+    onClose: () -> Unit,
+    miniMode: Boolean = false,
+    onHome: (Boolean) -> Unit = { onClose() },
+    onExpand: () -> Unit = {},
+    onVideoPlayingChanged: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
@@ -533,6 +562,9 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
     var bookmarked by remember { mutableStateOf(false) }
     var songBusy by remember { mutableStateOf(false) }
     var songChoice by remember { mutableStateOf<SongPage?>(null) }
+    var videoPlaying by remember { mutableStateOf(false) }
+    val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
+    val miniModeNow by rememberUpdatedState(miniMode)
 
     val customCb = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
     val blankPoster = remember { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
@@ -610,6 +642,7 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
             override fun onPageFinished(view: WebView?, url: String?) {
                 loading = false
                 view?.evaluateJavascript(viewportJs(url ?: view?.url), null)
+                if (miniModeNow) view?.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
                 if (url != null) current = url
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
@@ -730,6 +763,23 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
         }
     }
 
+    LaunchedEffect(web) {
+        while (isActive) {
+            web.evaluateJavascript(
+                "(function(){return Array.from(document.querySelectorAll('video')).some(function(v){return !v.paused&&!v.ended;});})()",
+            ) { result ->
+                videoPlaying = result == "true"
+                reportVideoPlaying(videoPlaying)
+            }
+            delay(700)
+        }
+    }
+
+    LaunchedEffect(web, current, miniMode) {
+        delay(100)
+        web.evaluateJavascript(if (miniMode) MINI_VIDEO_MODE_JS else RESTORE_VIDEO_MODE_JS, null)
+    }
+
     LaunchedEffect(startUrl) {
         current = startUrl
         web.settings.userAgentString = userAgent()
@@ -791,6 +841,7 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { web.onResume() }
     DisposableEffect(Unit) {
         onDispose {
+            reportVideoPlaying(false)
             CookieManager.getInstance().flush()     // keeps the logins for next time
             web.stopLoading()
             (web.parent as? ViewGroup)?.removeView(web)
@@ -799,6 +850,7 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
     }
     BackHandler {
         when {
+            miniMode -> onClose()
             customView != null -> { chromeClient.onHideCustomView() }
             popup != null -> { popup = null }
             web.canGoBack() -> { web.goBack() }
@@ -806,7 +858,57 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        modifier.then(
+            if (miniMode) Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .border(BorderStroke(1.dp, Color(0xFFE53935)), RoundedCornerShape(16.dp))
+            else Modifier,
+        ),
+    ) {
+        if (miniMode) {
+            AndroidView(factory = { web }, modifier = Modifier.fillMaxSize().background(Color.Black))
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xCCB71C1C)).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    pageTitle.ifBlank { hostOf(current) },
+                    Modifier.weight(1f),
+                    color = Color.White,
+                    maxLines = 1,
+                    fontSize = 12.sp,
+                )
+                IconButton(
+                    onClick = {
+                        web.evaluateJavascript(
+                            "(function(){var v=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.paused&&!x.ended;})||document.querySelector('video');if(v){if(v.paused){v.play();}else{v.pause();}}})()",
+                            null,
+                        )
+                    },
+                    enabled = web.url != null,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        if (videoPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (videoPlaying) tr("Pause video", "إيقاف الفيديو مؤقتًا") else tr("Play video", "تشغيل الفيديو"),
+                        tint = Color.White,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        (web.parent as? ViewGroup)?.removeView(web)
+                        onExpand()
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                    Text(tr("Open", "فتح"), color = Color.White, fontSize = 11.sp)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = Color.White)
+                }
+            }
+        } else {
         Column(Modifier.fillMaxSize()) {
             // ---- top: close, address bar, refresh / stop ----
             Row(
@@ -815,6 +917,12 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
             ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.Filled.Close, contentDescription = tr("Close browser", "إغلاق المتصفح"))
+                }
+                IconButton(onClick = {
+                    (web.parent as? ViewGroup)?.removeView(web)
+                    onHome(videoPlaying)
+                }) {
+                    Icon(Icons.Filled.Home, contentDescription = tr("Home", "الرئيسية"))
                 }
                 BasicTextField(
                     value = addr,
@@ -978,6 +1086,7 @@ fun BrowserScreen(vm: DownloaderViewModel, startUrl: String, onClose: () -> Unit
                     customCb[0] = null
                     callback?.onCustomViewHidden()
                 }
+            }
             }
         }
     }

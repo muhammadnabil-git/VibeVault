@@ -5,6 +5,9 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,6 +88,18 @@ fun pendingLinks(rows: List<LinkRow>, downloaded: Map<Int, List<HistoryItem>>): 
 private data class RowKey(val id: Int, val text: String, val whole: Boolean)
 
 class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val feedPreviewPlayerDelegate = lazy {
+        ExoPlayer.Builder(app.applicationContext)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2_000, 20_000, 400, 800)
+                    .build(),
+            )
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+    val feedPreviewPlayer: ExoPlayer get() = feedPreviewPlayerDelegate.value
 
     // playlists / favorites / account are loaded first: screens read them straight away
     @Suppress("unused")
@@ -290,7 +305,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     private val _playlistsOpen = MutableStateFlow(false)
     val playlistsOpen: StateFlow<Boolean> = _playlistsOpen.asStateFlow()
 
-    fun openFavorites() { stopFeedPreview(); _playlistsOpen.value = false; _favoritesOpen.value = true }
+    fun openFavorites() { if (!feedPreviewRetained) stopFeedPreview(); _playlistsOpen.value = false; _favoritesOpen.value = true }
     fun closeFavorites() { _favoritesOpen.value = false }
     private val _permSetup = MutableStateFlow(if (Prefs.permSetupDone(app)) 0 else 1)
     /** 0 = closed, 1 = first-run permission set-up, 2 = review (Settings → Permissions). */
@@ -298,7 +313,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     fun openPermissionReview() { _permSetup.value = 2 }
     fun closePermissionSetup() { Prefs.setPermSetupDone(app, true); _permSetup.value = 0 }
 
-    fun openPlaylists() { stopFeedPreview(); _favoritesOpen.value = false; _playlistsOpen.value = true }
+    fun openPlaylists() { if (!feedPreviewRetained) stopFeedPreview(); _favoritesOpen.value = false; _playlistsOpen.value = true }
     fun closePlaylists() { _playlistsOpen.value = false }
 
     private var pendingOpenPlayer = false
@@ -1269,8 +1284,9 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
 
     fun restoreFactoryShortcuts() = commitDefaults(FACTORY_SHORTCUTS)
 
-    // inline preview of one search result (plays inside its own card, nowhere else)
+    // Search preview player, retained while its mini-player is shown on Home.
     private var previewJob: Job? = null
+    private var feedPreviewRetained = false
 
     fun playFeedPreview(url: String) {
         _feed.value.previewUrl?.takeIf { it != url }?.let(FeedLoader::cancelPreviewStream)
@@ -1298,8 +1314,16 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun stopFeedPreview() {
+        feedPreviewRetained = false
         _feed.value.previewUrl?.let(FeedLoader::cancelPreviewStream)
         previewJob?.cancel()
+        if (feedPreviewPlayerDelegate.isInitialized()) {
+            feedPreviewPlayerDelegate.value.apply {
+                playWhenReady = false
+                stop()
+                clearMediaItems()
+            }
+        }
         _feed.update {
             if (it.previewUrl == null) it
             else it.copy(previewUrl = null, previewStream = null, previewLoading = false, previewFailed = false)
@@ -1570,8 +1594,23 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     private val _tab = MutableStateFlow(4)      // 4 = Home (the dashboard)
     val tab: StateFlow<Int> = _tab.asStateFlow()
     fun setTab(i: Int) {
-        if (i != 0) stopFeedPreview()
+        if (i == 0) feedPreviewRetained = false
+        else if (!feedPreviewRetained) stopFeedPreview()
         _tab.value = i
+    }
+
+    fun goHome(keepFeedPreview: Boolean = false) {
+        if (keepFeedPreview) feedPreviewRetained = true else stopFeedPreview()
+        _tab.value = 4
+        _playerOpen.value = false
+        _settingsOpen.value = false
+        _radioOpen.value = false
+        _detectorOpen.value = false
+        _favoritesOpen.value = false
+        _playlistsOpen.value = false
+        _notesOpen.value = false
+        _expandId.value = null
+        VaultStore.screenOpen.value = false
     }
 
     // full-screen pages opened from the header / Feed
@@ -1741,6 +1780,11 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
 
     fun cancel() {
         viewModelScope.launch(Dispatchers.IO) { DownloadEngine.cancel() }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (feedPreviewPlayerDelegate.isInitialized()) feedPreviewPlayerDelegate.value.release()
     }
 
     /** The Download button of one line: sends just that line to the queue (also while other downloads run). */

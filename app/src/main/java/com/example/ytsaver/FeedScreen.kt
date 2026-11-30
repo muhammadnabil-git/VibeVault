@@ -56,14 +56,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
 /** First tab (Search): search by video name or link, plus shortcuts that open video apps in the in-app browser. */
@@ -78,18 +76,8 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
     val resultKeys = remember(shown) { shown.map { it.url }.toSet() }
     val listState = rememberLazyListState()
     val backToHome by rememberUpdatedState(onBackToHome)
-    // Keep ownership above the lazy list so scrolling an active result out of view doesn't stop playback.
-    val previewPlayer = remember(ctx.applicationContext) {
-        ExoPlayer.Builder(ctx.applicationContext)
-            .setLoadControl(
-                androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(2_000, 20_000, 400, 800)
-                    .build(),
-            )
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-    }
+    // ViewModel ownership keeps playback alive when Search is replaced by the Home mini-player.
+    val previewPlayer = vm.feedPreviewPlayer
     var previewPlayerFailed by remember { mutableStateOf(false) }
     var previewFullscreen by remember { mutableStateOf(false) }
 
@@ -102,9 +90,16 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
             previewPlayer.clearMediaItems()
             previewFullscreen = false
         } else {
+            if (previewPlayer.currentMediaItem?.mediaId == feed.previewUrl) return@LaunchedEffect
             stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
             val factory = PlayerHolder.youtubeMediaSourceFactory(ctx)
-            val sources = stream.urls.map { factory.createMediaSource(MediaItem.fromUri(it)) }
+            val sources = stream.urls.mapIndexed { index, url ->
+                val item = MediaItem.Builder()
+                    .setUri(url)
+                    .setMediaId(if (index == 0) feed.previewUrl else "${feed.previewUrl}:$index")
+                    .build()
+                factory.createMediaSource(item)
+            }
             if (sources.isEmpty()) {
                 previewPlayerFailed = true
             } else {
@@ -117,28 +112,14 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
     }
 
     DisposableEffect(previewPlayer) {
-        val window = ctx.findActivity()?.window
-        fun keepAwake() {
-            val on = previewPlayer.playWhenReady &&
-                (previewPlayer.isPlaying || previewPlayer.playbackState == Player.STATE_BUFFERING)
-            if (on) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 previewPlayerFailed = true
-                keepAwake()
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) = keepAwake()
-            override fun onPlaybackStateChanged(playbackState: Int) = keepAwake()
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = keepAwake()
         }
         previewPlayer.addListener(listener)
-        keepAwake()
         onDispose {
             previewPlayer.removeListener(listener)
-            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            previewPlayer.release()
         }
     }
 
