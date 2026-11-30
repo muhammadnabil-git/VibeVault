@@ -880,6 +880,11 @@ fun BrowserScreen(
                     maxLines = 1,
                     fontSize = 12.sp,
                 )
+                val playbackDescription = if (videoPlaying) {
+                    tr("Pause video", "إيقاف الفيديو مؤقتًا")
+                } else {
+                    tr("Play video", "تشغيل الفيديو")
+                }
                 IconButton(
                     onClick = {
                         web.evaluateJavascript(
@@ -889,7 +894,7 @@ fun BrowserScreen(
                     },
                     enabled = web.url != null,
                     modifier = Modifier.size(36.dp).semantics {
-                        contentDescription = if (videoPlaying) tr("Pause video", "إيقاف الفيديو مؤقتًا") else tr("Play video", "تشغيل الفيديو")
+                        contentDescription = playbackDescription
                     },
                 ) {
                     if (videoPlaying) {
