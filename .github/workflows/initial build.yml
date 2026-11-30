@@ -53,8 +53,9 @@ jobs:
           VV_KEY_ALIAS: ${{ secrets.VV_KEY_ALIAS }}
           VV_KEY_PASSWORD: ${{ secrets.VV_KEY_PASSWORD }}
         run: |
-          BUILD_NUMBER=$((117 + GITHUB_RUN_NUMBER))
-          VERSION_CODE=$((1017 + GITHUB_RUN_NUMBER))
+          # The workflow was recreated at run 1; keep numbering above the last working build 162.
+          BUILD_NUMBER=$((157 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((1057 + GITHUB_RUN_NUMBER))
           gradle assembleRelease "-PvvBuildNumber=$BUILD_NUMBER" "-PvvVersionCode=$VERSION_CODE"
       - name: Collect APK
         run: |
