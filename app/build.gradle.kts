@@ -28,9 +28,9 @@ android {
         applicationId = "com.example.ytsaver"
         minSdk = 29
         targetSdk = 35
-        versionCode = ciVersionCode ?: 1021
+        versionCode = ciVersionCode ?: 1063
         versionName = "7.7.4"
-        buildConfigField("int", "DISPLAY_BUILD_NUMBER", (ciBuildNumber ?: 121).toString())
+        buildConfigField("int", "DISPLAY_BUILD_NUMBER", (ciBuildNumber ?: 163).toString())
         ndk { abiFilters += listOf("arm64-v8a") } // add "armeabi-v7a" for old 32-bit phones
     }
 
