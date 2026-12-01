@@ -787,6 +787,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(web, current, miniMode) {
+        web.settings.mediaPlaybackRequiresUserGesture = !miniMode
         delay(100)
         web.evaluateJavascript(if (miniMode) MINI_VIDEO_MODE_JS else RESTORE_VIDEO_MODE_JS, null)
     }
@@ -957,7 +958,6 @@ fun BrowserScreen(
                     Icon(Icons.Filled.Close, contentDescription = tr("Close browser", "إغلاق المتصفح"))
                 }
                 IconButton(onClick = {
-                    (web.parent as? ViewGroup)?.removeView(web)
                     onHome(videoPlaying)
                 }) {
                     Icon(Icons.Filled.Home, contentDescription = tr("Home", "الرئيسية"))
