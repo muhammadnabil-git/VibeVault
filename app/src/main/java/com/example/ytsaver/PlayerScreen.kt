@@ -489,9 +489,9 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                     v.keepScreenOn = showVideo && snap.isPlaying
                     v.controllerShowTimeoutMs = 3000
                     v.controllerHideOnTouch = true
-                    v.setControllerVisibilityListener { visibility ->
+                    v.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                         videoControlsVisible = visibility == View.VISIBLE
-                    }
+                    })
                     v.overlayFrameLayout
                         ?.findViewWithTag<ImageView>("player_audio_artwork")
                         ?.apply {
