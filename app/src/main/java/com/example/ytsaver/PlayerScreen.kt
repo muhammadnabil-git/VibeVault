@@ -444,7 +444,7 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 factory = { c ->
-                    PlayerView(c).apply {
+                    createTextureVideoPlayerView(c).apply {
                         this.player = player
                         useController = true
                         setArtworkDisplayMode(PlayerView.ARTWORK_DISPLAY_MODE_OFF)
@@ -723,12 +723,7 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                         title = { Text(tr("Player options", "خيارات المشغل")) },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (current != null &&
-                                    current.format == "MP4" &&
-                                    !snap.audioOnly &&
-                                    current.availableVideoQualities.isNotEmpty() &&
-                                    current.sourceUrl.isNotBlank()
-                                ) {
+                                if (current != null && showVideoQualityButton) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(tr("Video quality", "جودة الفيديو"))
                                         Row(

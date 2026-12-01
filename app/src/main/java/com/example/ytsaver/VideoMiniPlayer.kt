@@ -1,5 +1,7 @@
 package com.example.ytsaver
 
+import android.content.Context
+import android.view.LayoutInflater
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -32,6 +34,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import kotlin.math.roundToInt
+
+@OptIn(UnstableApi::class)
+internal fun createTextureVideoPlayerView(context: Context): PlayerView =
+    LayoutInflater.from(context).inflate(R.layout.preview_player_view, null, false) as PlayerView
 
 enum class VideoMiniSource {
     PLAYER,
@@ -151,7 +157,7 @@ fun MiniVideoWindow(
 
             AndroidView(
                 factory = { context ->
-                    PlayerView(context).apply {
+                    createTextureVideoPlayerView(context).apply {
                         this.player = player
                         useController = true
                         controllerShowTimeoutMs = 2500
