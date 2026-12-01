@@ -59,7 +59,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.TrackSelectionDialogBuilder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -220,6 +219,7 @@ fun PlayerScreen(
     val snap = rememberSnapshot(player)
 
     var fullscreen by remember { mutableStateOf(false) }
+    var playerControlsVisible by remember { mutableStateOf(false) }
     var showList by remember { mutableStateOf(false) }
     var showSavePlaylist by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -232,7 +232,6 @@ fun PlayerScreen(
     var lyricsLoading by remember { mutableStateOf(false) }
     var qualityLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val audioTrackDialogTitle = tr("Audio", "الصوت")
 
     val current = entries.getOrNull(snap.index)
     val showVideo = current?.format == "MP4" && !snap.audioOnly
@@ -464,6 +463,12 @@ fun PlayerScreen(
                     createTextureVideoPlayerView(c).apply {
                         this.player = player
                         useController = !pictureInPicture
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                playerControlsVisible = visibility == View.VISIBLE && !pictureInPicture
+                            },
+                        )
+                        hideController()
                         setArtworkDisplayMode(PlayerView.ARTWORK_DISPLAY_MODE_OFF)
                         subtitleView?.visibility = View.GONE
                         val artwork = ImageView(c).apply {
@@ -507,6 +512,7 @@ fun PlayerScreen(
                     v.useController = !pictureInPicture
                     v.controllerShowTimeoutMs = 3000
                     v.controllerHideOnTouch = true
+                    v.controllerAutoShow = false
                     v.findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener {
                         showPlayerOptions = true
                     }
@@ -540,7 +546,7 @@ fun PlayerScreen(
                     title, textAlign = TextAlign.Center, fontSize = 16.sp, maxLines = 3,
                     modifier = Modifier.align(Alignment.TopCenter).padding(start = 32.dp, end = 32.dp, top = 20.dp),
                 )
-            } else if (!pictureInPicture) {
+            } else if (!pictureInPicture && playerControlsVisible) {
                 Row(
                     Modifier.align(Alignment.TopEnd).padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -744,16 +750,6 @@ fun PlayerScreen(
                                         )
                                     }
                                 }
-                                TextButton(
-                                    onClick = {
-                                        TrackSelectionDialogBuilder(
-                                            ctx,
-                                            audioTrackDialogTitle,
-                                            player,
-                                            C.TRACK_TYPE_AUDIO,
-                                        ).build().show()
-                                    },
-                                ) { Text(tr("Audio tracks", "مسارات الصوت")) }
                                 if (current != null && showVideoQualityButton) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(tr("Video quality", "جودة الفيديو"))
