@@ -45,6 +45,12 @@ enum class VideoMiniSource {
     BROWSER,
 }
 
+fun isVideoMiniPlayerActive(
+    currentItemIsVideo: Boolean,
+    playerIsPlaying: Boolean,
+    videoTrackEnabled: Boolean,
+): Boolean = currentItemIsVideo && playerIsPlaying && videoTrackEnabled
+
 fun videoMiniSourceAfterHome(
     playerVideoPlaying: Boolean,
     searchPreviewPlaying: Boolean,
