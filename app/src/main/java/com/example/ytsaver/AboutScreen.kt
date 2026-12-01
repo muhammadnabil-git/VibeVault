@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 fun AboutSection() {
     val ctx = LocalContext.current
     val version = remember {
-        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "7.7.4"
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "7.7.5"
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
