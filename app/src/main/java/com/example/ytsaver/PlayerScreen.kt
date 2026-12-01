@@ -58,6 +58,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -74,6 +75,7 @@ class PlayerSnapshot {
     var shuffle by mutableStateOf(false)
     var repeatMode by mutableIntStateOf(Player.REPEAT_MODE_OFF)
     var audioOnly by mutableStateOf(false)
+    var playbackSpeed by mutableFloatStateOf(1f)
 
     fun refresh(p: Player) {
         isPlaying = p.isPlaying
@@ -82,6 +84,7 @@ class PlayerSnapshot {
         shuffle = p.shuffleModeEnabled
         repeatMode = p.repeatMode
         audioOnly = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+        playbackSpeed = p.playbackParameters.speed
     }
 }
 
@@ -201,7 +204,12 @@ class SwipeController(
 
 @Composable
 @OptIn(UnstableApi::class)
-fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Unit) {
+fun PlayerScreen(
+    vm: DownloaderViewModel,
+    onClose: () -> Unit,
+    onHome: () -> Unit,
+    pictureInPicture: Boolean = false,
+) {
     val ctx = LocalContext.current
     val activity = remember(ctx) { ctx.findActivity() }
     val player = remember { PlayerHolder.get(ctx) }
@@ -222,7 +230,6 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
     var hudTick by remember { mutableIntStateOf(0) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var qualityLoading by remember { mutableStateOf(false) }
-    var videoControlsVisible by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val current = entries.getOrNull(snap.index)
@@ -233,6 +240,14 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
         availableQualityCount = current?.availableVideoQualities?.size ?: 0,
         sourceUrl = current?.sourceUrl.orEmpty(),
     )
+    LaunchedEffect(showPlayerOptions, current?.sourceUrl, current?.availableVideoQualities) {
+        val item = current ?: return@LaunchedEffect
+        if (showPlayerOptions && showVideoQualityButton) {
+            item.availableVideoQualities
+                .filterNot { it == item.quality }
+                .forEach { FeedLoader.prefetchPlayableStream(item.sourceUrl, audio = false, qualityHeight = it) }
+        }
+    }
     val currentIsQuran = current?.let {
         MediaClassification.isQuranRecitation(it.name, it.sourceUrl, it.uploader)
     } == true
@@ -403,10 +418,10 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
 
     Column(
         Modifier.fillMaxSize().then(
-            if (fullscreen) Modifier else Modifier.systemBarsPadding(),
+            if (fullscreen || pictureInPicture) Modifier else Modifier.systemBarsPadding(),
         ),
     ) {
-        if (!fullscreen) {
+        if (!fullscreen && !pictureInPicture) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -446,7 +461,7 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 factory = { c ->
                     createTextureVideoPlayerView(c).apply {
                         this.player = player
-                        useController = true
+                        useController = !pictureInPicture
                         setArtworkDisplayMode(PlayerView.ARTWORK_DISPLAY_MODE_OFF)
                         subtitleView?.visibility = View.GONE
                         val artwork = ImageView(c).apply {
@@ -487,11 +502,12 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 update = { v ->
                     // video and audio alike: the controls fade out by themselves and a tap on the screen brings them back
                     v.keepScreenOn = showVideo && snap.isPlaying
+                    v.useController = !pictureInPicture
                     v.controllerShowTimeoutMs = 3000
                     v.controllerHideOnTouch = true
-                    v.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                        videoControlsVisible = visibility == View.VISIBLE
-                    })
+                    v.findViewById<View>(R.id.exo_settings)?.setOnClickListener {
+                        showPlayerOptions = true
+                    }
                     v.overlayFrameLayout
                         ?.findViewWithTag<ImageView>("player_audio_artwork")
                         ?.apply {
@@ -516,28 +532,13 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 modifier = Modifier.fillMaxSize(),
             )
 
-            if (showVideo && showVideoQualityButton && videoControlsVisible) {
-                IconButton(
-                    onClick = { showPlayerOptions = true },
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 52.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(24.dp)),
-                ) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = tr("Video quality", "جودة الفيديو"),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
-            }
-
-            if (!showVideo) {
+            if (!pictureInPicture && !showVideo) {
                 // the song's name sits at the top, away from the controls
                 Text(
                     title, textAlign = TextAlign.Center, fontSize = 16.sp, maxLines = 3,
                     modifier = Modifier.align(Alignment.TopCenter).padding(start = 32.dp, end = 32.dp, top = 20.dp),
                 )
-            } else {
+            } else if (!pictureInPicture) {
                 Row(
                     Modifier.align(Alignment.TopEnd).padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -581,7 +582,7 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 }
             }
 
-            hud?.let {
+            if (!pictureInPicture) hud?.let {
                 Box(
                     Modifier.align(Alignment.Center)
                         .background(Color(0xAA000000), RoundedCornerShape(12.dp))
@@ -591,7 +592,7 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
 
         }
 
-        if (!fullscreen) {
+        if (!fullscreen && !pictureInPicture) {
             // shuffle / repeat / loop / list / audio<->video
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -717,12 +718,40 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 }
                 if (showSleep) SleepTimerDialog(onClose = { showSleep = false })
                 if (showEq) EqualizerDialog(onClose = { showEq = false })
-                if (showPlayerOptions) {
+                if (showPlayerOptions && !pictureInPicture) {
                     AlertDialog(
                         onDismissRequest = { showPlayerOptions = false },
-                        title = { Text(tr("Player options", "خيارات المشغل")) },
+                        title = { Text(tr("Playback settings", "إعدادات التشغيل")) },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(
+                                Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(tr("Speed", "السرعة"))
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+                                        FilterChip(
+                                            selected = snap.playbackSpeed == speed,
+                                            onClick = {
+                                                player.setPlaybackParameters(player.playbackParameters.withSpeed(speed))
+                                            },
+                                            label = { Text("${speed}x") },
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        TrackSelectionDialogBuilder(
+                                            ctx,
+                                            tr("Audio", "الصوت"),
+                                            player,
+                                            C.TRACK_TYPE_AUDIO,
+                                        ).build().show()
+                                    },
+                                ) { Text(tr("Audio tracks", "مسارات الصوت")) }
                                 if (current != null && showVideoQualityButton) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(tr("Video quality", "جودة الفيديو"))
