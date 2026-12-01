@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -505,7 +506,7 @@ fun PlayerScreen(
                     v.useController = !pictureInPicture
                     v.controllerShowTimeoutMs = 3000
                     v.controllerHideOnTouch = true
-                    v.findViewById<View>(R.id.exo_settings)?.setOnClickListener {
+                    v.findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener {
                         showPlayerOptions = true
                     }
                     v.overlayFrameLayout

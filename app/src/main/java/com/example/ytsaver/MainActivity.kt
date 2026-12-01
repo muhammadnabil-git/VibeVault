@@ -525,7 +525,6 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             if (tab == 2 && Prefs.showMediaLibraryTabs(ctx)) BottomTabs(false, false, vm, goHome)
         }
         }
-        }
 
         if (browserUrl != null) {
             BrowserScreen(
@@ -610,7 +609,6 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 },
                 pictureInPicture = isPictureInPicture,
             )
-        }
         }
         BackHandler(enabled = activeVideoSource != null) { goHome() }
     }
