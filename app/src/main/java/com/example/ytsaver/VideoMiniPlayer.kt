@@ -64,6 +64,13 @@ fun miniVideoOffsetAfterDrag(
 
 fun shouldDismissMiniVideoOnSwipe(totalY: Float, threshold: Float): Boolean = totalY > threshold
 
+fun canAdjustVideoQuality(
+    format: String?,
+    audioOnly: Boolean,
+    availableQualityCount: Int,
+    sourceUrl: String,
+): Boolean = format == "MP4" && !audioOnly && availableQualityCount > 0 && sourceUrl.isNotBlank()
+
 @Composable
 fun Modifier.dragMiniVideoWindow(
     onDrag: (Float, Float) -> Unit,
@@ -96,6 +103,7 @@ fun MiniVideoWindow(
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    pictureInPicture: Boolean = false,
 ) {
     var dragOffset by remember { mutableStateOf(IntOffset.Zero) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -104,7 +112,7 @@ fun MiniVideoWindow(
     val minY = with(density) { -(configuration.screenHeightDp.dp - 170.dp - 48.dp).toPx().roundToInt() }
     val dismissThreshold = with(density) { 120.dp.toPx() }
     Surface(
-        modifier = modifier.offset { dragOffset }.width(232.dp),
+        modifier = if (pictureInPicture) modifier.fillMaxSize() else modifier.offset { dragOffset }.width(232.dp),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -112,7 +120,7 @@ fun MiniVideoWindow(
         shadowElevation = 12.dp,
     ) {
         Column {
-            Row(
+            if (!pictureInPicture) Row(
                 Modifier.fillMaxWidth().height(38.dp)
                     .background(MaterialTheme.colorScheme.primary)
                     .padding(start = 12.dp)
@@ -153,31 +161,8 @@ fun MiniVideoWindow(
                 },
                 update = { it.player = player },
                 onRelease = { it.player = null },
-                modifier = Modifier.fillMaxWidth().height(132.dp),
+                modifier = if (pictureInPicture) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(132.dp),
             )
         }
     }
-}
-
-@Composable
-@OptIn(UnstableApi::class)
-fun MiniVideoPipContent(
-    player: Player,
-    modifier: Modifier = Modifier,
-) {
-    AndroidView(
-        factory = { context ->
-            (android.view.LayoutInflater.from(context)
-                .inflate(R.layout.mini_video_pip_player, null) as PlayerView).apply {
-                this.player = player
-                useController = true
-                controllerShowTimeoutMs = 2500
-                controllerHideOnTouch = true
-                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-            }
-        },
-        update = { it.player = player },
-        onRelease = { it.player = null },
-        modifier = modifier,
-    )
 }

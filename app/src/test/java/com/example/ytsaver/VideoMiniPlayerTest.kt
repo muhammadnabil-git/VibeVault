@@ -81,4 +81,12 @@ class VideoMiniPlayerTest {
         assertFalse(shouldDismissMiniVideoOnSwipe(80f, 120f))
         assertFalse(shouldDismissMiniVideoOnSwipe(-180f, 120f))
     }
+
+    @Test
+    fun qualityControlIsAvailableOnlyForStreamedVideoWithAlternates() {
+        assertTrue(canAdjustVideoQuality("MP4", false, 3, "https://example.com/video"))
+        assertFalse(canAdjustVideoQuality("MP4", false, 0, "file:///video.mp4"))
+        assertFalse(canAdjustVideoQuality("MP4", true, 3, "https://example.com/video"))
+        assertFalse(canAdjustVideoQuality("MP3", false, 3, "https://example.com/video"))
+    }
 }

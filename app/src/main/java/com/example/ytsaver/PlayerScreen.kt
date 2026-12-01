@@ -222,10 +222,17 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
     var hudTick by remember { mutableIntStateOf(0) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var qualityLoading by remember { mutableStateOf(false) }
+    var videoControlsVisible by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val current = entries.getOrNull(snap.index)
     val showVideo = current?.format == "MP4" && !snap.audioOnly
+    val showVideoQualityButton = canAdjustVideoQuality(
+        format = current?.format,
+        audioOnly = snap.audioOnly,
+        availableQualityCount = current?.availableVideoQualities?.size ?: 0,
+        sourceUrl = current?.sourceUrl.orEmpty(),
+    )
     val currentIsQuran = current?.let {
         MediaClassification.isQuranRecitation(it.name, it.sourceUrl, it.uploader)
     } == true
@@ -421,8 +428,10 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                         )
                     }
                 }
-                IconButton(onClick = { showPlayerOptions = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = tr("Player options", "خيارات المشغل"))
+                if (!showVideo) {
+                    IconButton(onClick = { showPlayerOptions = true }) {
+                        Icon(Icons.Filled.Settings, contentDescription = tr("Player options", "خيارات المشغل"))
+                    }
                 }
                 // Cast to TV: opens the phone's Cast / Smart View screen (works for downloaded and streamed media)
                 IconButton(onClick = { openCast(castCtx) }) {
@@ -480,6 +489,9 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                     v.keepScreenOn = showVideo && snap.isPlaying
                     v.controllerShowTimeoutMs = 3000
                     v.controllerHideOnTouch = true
+                    v.setControllerVisibilityListener { visibility ->
+                        videoControlsVisible = visibility == View.VISIBLE
+                    }
                     v.overlayFrameLayout
                         ?.findViewWithTag<ImageView>("player_audio_artwork")
                         ?.apply {
@@ -503,6 +515,21 @@ fun PlayerScreen(vm: DownloaderViewModel, onClose: () -> Unit, onHome: () -> Uni
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+
+            if (showVideo && showVideoQualityButton && videoControlsVisible) {
+                IconButton(
+                    onClick = { showPlayerOptions = true },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 52.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(24.dp)),
+                ) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = tr("Video quality", "جودة الفيديو"),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
 
             if (!showVideo) {
                 // the song's name sits at the top, away from the controls

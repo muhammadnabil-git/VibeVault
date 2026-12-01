@@ -120,11 +120,17 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
         val prepare = preparePictureInPicture ?: return
         prepare()
-        enterPictureInPictureMode(
-            PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build(),
-        )
+        window.decorView.postOnAnimation {
+            window.decorView.postOnAnimation {
+                if (!isFinishing && !isInPictureInPictureMode) {
+                    enterPictureInPictureMode(
+                        PictureInPictureParams.Builder()
+                            .setAspectRatio(Rational(16, 9))
+                            .build(),
+                    )
+                }
+            }
+        }
     }
 
     override fun onPictureInPictureModeChanged(
@@ -557,9 +563,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer
             else -> null
         }
-        if (miniNativePlayer != null && isPictureInPicture) {
-            MiniVideoPipContent(miniNativePlayer, modifier = Modifier.fillMaxSize())
-        } else if (miniNativePlayer != null) {
+        if (miniNativePlayer != null) {
             val title = when (miniVideoSource) {
                 VideoMiniSource.PLAYER -> {
                     val index = PlayerHolder.peek()?.currentMediaItemIndex ?: 0
@@ -593,7 +597,12 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                     }
                     miniVideoSource = null
                 },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                modifier = if (isPictureInPicture) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                },
+                pictureInPicture = isPictureInPicture,
             )
         }
         }

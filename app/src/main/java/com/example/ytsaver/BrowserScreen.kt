@@ -573,7 +573,6 @@ fun BrowserScreen(
     var miniDragOffset by remember { mutableStateOf(IntOffset.Zero) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
-    val inPictureInPicture = (ctx as? android.app.Activity)?.isInPictureInPictureMode == true
     val miniMinX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
     val miniMinY = with(density) { -(configuration.screenHeightDp.dp - 184.dp - 48.dp).toPx().roundToInt() }
     val miniDismissThreshold = with(density) { 120.dp.toPx() }
@@ -849,10 +848,7 @@ fun BrowserScreen(
 
     // the address bar follows the page, unless the user is typing in it
     LaunchedEffect(current, addrFocused) { if (!addrFocused) addr = TextFieldValue(current) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        if (!videoPlaying && !miniModeNow && !inPictureInPicture) web.onPause()
-        CookieManager.getInstance().flush()
-    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { CookieManager.getInstance().flush() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { web.onResume() }
     DisposableEffect(Unit) {
         onDispose {
@@ -875,7 +871,7 @@ fun BrowserScreen(
 
     Box(
         modifier.then(
-            if (miniMode && !inPictureInPicture) Modifier.offset { miniDragOffset } else Modifier,
+            if (miniMode && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.offset { miniDragOffset } else Modifier,
         ).then(
             if (miniMode) Modifier
                 .clip(RoundedCornerShape(16.dp))
@@ -890,7 +886,7 @@ fun BrowserScreen(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
                     .padding(horizontal = 8.dp)
                     .then(
-                        if (!inPictureInPicture) Modifier.dragMiniVideoWindow(
+                        if ((ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.dragMiniVideoWindow(
                             onDrag = { x, y ->
                                 miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY)
                             },
