@@ -9,6 +9,14 @@ import org.junit.Test
 
 class VideoMiniPlayerTest {
     @Test
+    fun activeVideoPlaybackIsDetectedFromTheLivePlayerState() {
+        assertTrue(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = true, videoTrackEnabled = true))
+        assertFalse(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = false, videoTrackEnabled = true))
+        assertFalse(isVideoMiniPlayerActive(currentItemIsVideo = false, playerIsPlaying = true, videoTrackEnabled = true))
+        assertFalse(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = true, videoTrackEnabled = false))
+    }
+
+    @Test
     fun miniPlayerOnlyStartsForAnActiveVideo() {
         assertNull(
             videoMiniSourceAfterHome(

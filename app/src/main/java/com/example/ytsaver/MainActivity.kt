@@ -47,6 +47,7 @@ import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -279,6 +280,14 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     val playlistsOpen by vm.playlistsOpen.collectAsStateWithLifecycle()
     val playerVideoPlaying by PlayerHolder.videoPlaying.collectAsStateWithLifecycle()
     val playerCurrentIsVideo = queue.getOrNull(PlayerHolder.peek()?.currentMediaItemIndex ?: 0)?.format == "MP4"
+    val currentPlayer = PlayerHolder.peek()
+    val currentPlayerVideoActive = isVideoMiniPlayerActive(
+        currentItemIsVideo = playerCurrentIsVideo,
+        playerIsPlaying = currentPlayer?.isPlaying == true,
+        videoTrackEnabled = currentPlayer?.trackSelectionParameters
+            ?.disabledTrackTypes?.contains(C.TRACK_TYPE_VIDEO) != true,
+    )
+    val nativeVideoPlaying = playerVideoPlaying || currentPlayerVideoActive
     var miniVideoSource by rememberSaveable { mutableStateOf<VideoMiniSource?>(null) }
     var browserMiniPlayer by rememberSaveable { mutableStateOf(false) }
     var browserVideoPlaying by remember { mutableStateOf(false) }
@@ -289,7 +298,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
 
     val goHomeWithBrowserState: (Boolean?) -> Unit = { browserPlaying ->
         val source = videoMiniSourceAfterHome(
-            playerVideoPlaying = playerVideoPlaying,
+            playerVideoPlaying = nativeVideoPlaying,
             searchPreviewPlaying = feedPreviewPlaying,
             browserVideoPlaying = browserPlaying ?: browserVideoPlaying,
             browserOpen = browserUrl != null,
@@ -302,7 +311,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     val goHome = { goHomeWithBrowserState(null) }
 
     val activeVideoSource = videoMiniSourceAfterHome(
-        playerVideoPlaying = playerVideoPlaying,
+        playerVideoPlaying = nativeVideoPlaying,
         searchPreviewPlaying = feedPreviewPlaying,
         browserVideoPlaying = browserVideoPlaying,
         browserOpen = browserUrl != null,
