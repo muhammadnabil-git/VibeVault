@@ -463,9 +463,11 @@ fun PlayerScreen(
                     createTextureVideoPlayerView(c).apply {
                         this.player = player
                         useController = !pictureInPicture
-                        setControllerVisibilityListener { visibility ->
-                            playerControlsVisible = visibility == View.VISIBLE && !pictureInPicture
-                        }
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                playerControlsVisible = visibility == View.VISIBLE && !pictureInPicture
+                            },
+                        )
                         hideController()
                         setArtworkDisplayMode(PlayerView.ARTWORK_DISPLAY_MODE_OFF)
                         subtitleView?.visibility = View.GONE
