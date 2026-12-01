@@ -232,6 +232,7 @@ fun PlayerScreen(
     var lyricsLoading by remember { mutableStateOf(false) }
     var qualityLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val audioTrackDialogTitle = tr("Audio", "الصوت")
 
     val current = entries.getOrNull(snap.index)
     val showVideo = current?.format == "MP4" && !snap.audioOnly
@@ -747,7 +748,7 @@ fun PlayerScreen(
                                     onClick = {
                                         TrackSelectionDialogBuilder(
                                             ctx,
-                                            tr("Audio", "الصوت"),
+                                            audioTrackDialogTitle,
                                             player,
                                             C.TRACK_TYPE_AUDIO,
                                         ).build().show()
