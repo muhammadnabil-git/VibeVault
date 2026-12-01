@@ -704,13 +704,14 @@ object FeedLoader {
     }
 
     /** Resolve likely-to-be-played recommendations ahead of the tap, without blocking the Home screen. */
-    fun prefetchPlayableStream(pageUrl: String, audio: Boolean) {
-        val key = playableStreamKey(pageUrl, audio, null)
+    fun prefetchPlayableStream(pageUrl: String, audio: Boolean, qualityHeight: Int? = null) {
+        val key = playableStreamKey(pageUrl, audio, qualityHeight)
         val prefetchKey = "play:$key"
         if (!playbackPrefetchKeys.add(prefetchKey)) return
-        schedulePlaybackPrefetch(prefetchKey, waitForPermit = true) { processId ->
-            val stream = cachedPlayableStream(key) ?: playableStream(pageUrl, audio, processId = processId)
-            stream?.let { cacheYouTubeSegments(pageUrl, it) }
+        schedulePlaybackPrefetch(prefetchKey, waitForPermit = qualityHeight == null) { processId ->
+            val stream = cachedPlayableStream(key)
+                ?: playableStream(pageUrl, audio, qualityHeight = qualityHeight, processId = processId)
+            if (qualityHeight == null) stream?.let { cacheYouTubeSegments(pageUrl, it) }
         }
     }
 

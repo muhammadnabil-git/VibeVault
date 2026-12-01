@@ -56,7 +56,6 @@ class MainActivity : ComponentActivity() {
     private val vm: DownloaderViewModel by viewModels()
     private val pictureInPicture = mutableStateOf(false)
     @Volatile private var pictureInPictureEligible = false
-    @Volatile private var preparePictureInPicture: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,18 +118,24 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
-        val prepare = preparePictureInPicture ?: return
-        prepare()
-        window.decorView.postOnAnimation {
-            window.decorView.postOnAnimation {
-                if (!isFinishing && !isInPictureInPictureMode) {
-                    enterPictureInPictureMode(
-                        PictureInPictureParams.Builder()
-                            .setAspectRatio(Rational(16, 9))
-                            .build(),
-                    )
-                }
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isFinishing || isInPictureInPictureMode) return
+        enterPictureInPictureMode(
+            PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build(),
+        )
+    }
+
+    internal fun setPictureInPictureEligible(eligible: Boolean) {
+        if (pictureInPictureEligible == eligible) return
+        pictureInPictureEligible = eligible
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setPictureInPictureParams(
+                PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .setAutoEnterEnabled(eligible)
+                    .build(),
+            )
         }
     }
 
@@ -140,11 +145,6 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         pictureInPicture.value = isInPictureInPictureMode
-    }
-
-    internal fun updatePictureInPictureHandler(eligible: Boolean, prepare: (() -> Unit)?) {
-        pictureInPictureEligible = eligible
-        preparePictureInPicture = prepare
     }
 
     override fun onStart() {
@@ -316,12 +316,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         browserVideoPlaying = browserVideoPlaying,
         browserOpen = browserUrl != null,
     )
-    SideEffect {
-        (ctx as? MainActivity)?.updatePictureInPictureHandler(
-            eligible = activeVideoSource != null,
-            prepare = if (activeVideoSource != null) goHome else null,
-        )
-    }
+    SideEffect { (ctx as? MainActivity)?.setPictureInPictureEligible(activeVideoSource != null) }
     LaunchedEffect(queue, feed.previewUrl, browserUrl, playerCurrentIsVideo) {
         if (miniVideoSource == VideoMiniSource.PLAYER && !playerCurrentIsVideo) miniVideoSource = null
         if (miniVideoSource == VideoMiniSource.SEARCH_PREVIEW && feed.previewUrl == null) miniVideoSource = null
@@ -352,15 +347,16 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             if (playerOpen || isPictureInPicture) Modifier else Modifier.systemBarsPadding(),
         ),
     ) {
-        if (!isPictureInPicture) {
         Column(Modifier.fillMaxSize()) {
         if (playerOpen) {
             PlayerScreen(
                 vm,
                 onClose = { if (activeVideoSource != null) goHome() else vm.closePlayer() },
                 onHome = goHome,
+                pictureInPicture = isPictureInPicture,
             )
-        } else if (browserUrl != null && !browserMiniPlayer) {
+        } else if (!isPictureInPicture) {
+        if (browserUrl != null && !browserMiniPlayer) {
             Spacer(Modifier.weight(1f).fillMaxWidth())
         } else if (radioOpen) {
             Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(1, vm)) {
@@ -529,6 +525,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             if (tab == 2 && Prefs.showMediaLibraryTabs(ctx)) BottomTabs(false, false, vm, goHome)
         }
         }
+        }
 
         if (browserUrl != null) {
             BrowserScreen(
@@ -613,7 +610,6 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 },
                 pictureInPicture = isPictureInPicture,
             )
-        }
         }
         BackHandler(enabled = activeVideoSource != null) { goHome() }
     }
