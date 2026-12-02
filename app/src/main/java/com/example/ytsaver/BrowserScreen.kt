@@ -157,6 +157,9 @@ internal fun browserVideoPlayingAfterPoll(
     transitionGraceActive: Boolean,
 ): Boolean = reportedPlaying || (miniMode && transitionGraceActive && wasPlaying)
 
+internal fun shouldHandoffBrowserVideo(videoPlaying: Boolean, miniMode: Boolean, userPaused: Boolean): Boolean =
+    !userPaused && (videoPlaying || miniMode)
+
 internal fun interface BrowserPipActionHandler {
     fun perform(action: BrowserPipAction)
 }
@@ -657,6 +660,7 @@ fun BrowserScreen(
     var songBusy by remember { mutableStateOf(false) }
     var songChoice by remember { mutableStateOf<SongPage?>(null) }
     var videoPlaying by remember { mutableStateOf(false) }
+    var browserVideoPausedByUser by remember(current) { mutableStateOf(false) }
     var miniControlsVisible by remember { mutableStateOf(false) }
     var miniControlsInteraction by remember { mutableIntStateOf(0) }
     var miniControlsLocked by remember { mutableStateOf(false) }
@@ -880,8 +884,12 @@ fun BrowserScreen(
     LaunchedEffect(web) {
         while (isActive) {
             web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
+                val reportedPlaying = result == "true"
+                if (browserVideoPausedByUser && reportedPlaying && !videoPlayingNow) {
+                    browserVideoPausedByUser = false
+                }
                 val playing = browserVideoPlayingAfterPoll(
-                    reportedPlaying = result == "true",
+                    reportedPlaying = reportedPlaying,
                     miniMode = miniModeNow,
                     wasPlaying = videoPlayingNow,
                     transitionGraceActive = SystemClock.elapsedRealtime() < miniTransitionGraceUntil,
@@ -900,48 +908,62 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(current, videoPlaying) {
-        reportNativePipHandoff(null)
-        if (!videoPlaying || !current.startsWith("http")) {
-            return@LaunchedEffect
-        }
-        val pageUrl = current
-        val stream = try {
-            withContext(Dispatchers.IO) {
-                val app = ctx.applicationContext as? android.app.Application
-                if (app != null && DownloadEngine.ensureInit(app)) {
-                    FeedLoader.playableStream(pageUrl, audio = false)
-                } else {
+    LaunchedEffect(current) {
+        var handoffPrepared = false
+        var nextAttemptAt = 0L
+        while (isActive) {
+            if (!videoPlayingNow && !miniModeNow) {
+                if (handoffPrepared) reportNativePipHandoff(null)
+                handoffPrepared = false
+                nextAttemptAt = 0L
+            } else if (!browserVideoPausedByUser &&
+                !handoffPrepared &&
+                current.startsWith("http") &&
+                SystemClock.elapsedRealtime() >= nextAttemptAt
+            ) {
+                nextAttemptAt = SystemClock.elapsedRealtime() + 5_000L
+                val pageUrl = current
+                val stream = try {
+                    withContext(Dispatchers.IO) {
+                        val app = ctx.applicationContext as? android.app.Application
+                        if (app != null && DownloadEngine.ensureInit(app)) {
+                            FeedLoader.playableStream(pageUrl, audio = false)
+                        } else {
+                            null
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("BrowserScreen", "Unable to prepare browser video for native PiP", e)
                     null
                 }
+                val videoUrl = stream?.urls?.firstOrNull()
+                if (stream != null && stream.hasVideo && !videoUrl.isNullOrBlank() &&
+                    shouldHandoffBrowserVideo(videoPlayingNow, miniModeNow, browserVideoPausedByUser)
+                ) {
+                    stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
+                    val safeTitle = pageTitle.ifBlank { hostOf(pageUrl) }.replace('/', ' ').trim().ifBlank { "Video" }
+                    val item = HistoryItem(
+                        name = "$safeTitle.mp4",
+                        format = "MP4",
+                        quality = stream.quality ?: 0,
+                        sizeBytes = 0L,
+                        timeMillis = System.currentTimeMillis(),
+                        location = "Online",
+                        uri = videoUrl,
+                        sourceUrl = pageUrl,
+                        streamUrls = stream.urls,
+                        availableVideoQualities = stream.availableQualities,
+                    )
+                    handoffPrepared = true
+                    reportNativePipHandoff(BrowserNativePipHandoff(item, browserVideoPositionMs, stream.headers))
+                } else if (stream == null || !stream.hasVideo || videoUrl.isNullOrBlank()) {
+                    android.util.Log.w("BrowserScreen", "No native video stream is available for $pageUrl")
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.w("BrowserScreen", "Unable to prepare browser video for native PiP", e)
-            null
+            delay(300)
         }
-        if (pageUrl != current || !videoPlaying) return@LaunchedEffect
-        val videoUrl = stream?.urls?.firstOrNull()
-        if (stream == null || !stream.hasVideo || videoUrl.isNullOrBlank()) {
-            reportNativePipHandoff(null)
-            return@LaunchedEffect
-        }
-        stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
-        val safeTitle = pageTitle.ifBlank { hostOf(pageUrl) }.replace('/', ' ').trim().ifBlank { "Video" }
-        val item = HistoryItem(
-            name = "$safeTitle.mp4",
-            format = "MP4",
-            quality = stream.quality ?: 0,
-            sizeBytes = 0L,
-            timeMillis = System.currentTimeMillis(),
-            location = "Online",
-            uri = videoUrl,
-            sourceUrl = pageUrl,
-            streamUrls = stream.urls,
-            availableVideoQualities = stream.availableQualities,
-        )
-        reportNativePipHandoff(BrowserNativePipHandoff(item, browserVideoPositionMs, stream.headers))
     }
 
     LaunchedEffect(miniMode, systemPictureInPicture) {
@@ -991,6 +1013,7 @@ fun BrowserScreen(
                 val script = when (action) {
                     BrowserPipAction.TOGGLE -> {
                         val shouldPlay = !videoPlayingNow
+                        browserVideoPausedByUser = !shouldPlay
                         "(function(){var p=document.querySelector('.html5-video-player');try{if(p&&typeof p.getPlayerState==='function'){if(p.getPlayerState()===1)p.pauseVideo();else p.playVideo();return true;}}catch(e){}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v){if(v.paused){var r=v.play();if(r&&r.catch)r.catch(function(){});}else v.pause();return true;}var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${if (shouldPlay) "playVideo" else "pauseVideo"}',args:''}),'*');return true;}return false;})()"
                     }
                     BrowserPipAction.PREVIOUS ->

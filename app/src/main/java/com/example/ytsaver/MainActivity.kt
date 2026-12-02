@@ -236,10 +236,23 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val wasInPip = wasInPictureInPicture
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
         if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
             BrowserPipActionBridge.onPictureInPictureEntered(pictureInPictureVideoPlaying)
+        }
+        if (wasInPip && !isInPictureInPictureMode) {
+            val source = pictureInPictureVideoSource
+            android.os.Handler(mainLooper).postDelayed({
+                if (!isInPictureInPictureMode && !vm.appInForeground && !isChangingConfigurations) {
+                    source?.let {
+                        PipVideoActionBridge.dispatch(applicationContext, it, BrowserPipAction.STOP)
+                    }
+                    browserNativePipHandoff = null
+                    setPictureInPictureEligible(eligible = false)
+                }
+            }, 700L)
         }
     }
 

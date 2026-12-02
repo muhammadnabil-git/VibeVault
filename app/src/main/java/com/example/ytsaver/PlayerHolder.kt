@@ -561,12 +561,16 @@ object PlayerHolder {
     fun clear(ctx: Context) {
         PlaylistPlayer.cancel()
         player?.let {
+            it.playWhenReady = false
+            it.pause()
             it.stop()
             it.clearMediaItems()
         }
         _entries.value = emptyList()
+        _playing.value = false
         _videoPlaying.value = false
         _artworkWatermarkVisible.value = false
+        restoreAudioFocus()
         try {
             ctx.applicationContext.stopService(Intent(ctx.applicationContext, PlaybackService::class.java))
         } catch (_: Exception) {

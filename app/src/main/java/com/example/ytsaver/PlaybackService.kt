@@ -18,6 +18,9 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
+internal fun shouldStopPlaybackOnTaskRemoved(isPlaying: Boolean, currentItemIsVideo: Boolean): Boolean =
+    !isPlaying || currentItemIsVideo
+
 /**
  * Keeps audio/video playing in the background and shows the media notification (rewind 10 s, previous / next,
  * play / pause, forward 10 s). It is also a media library: Android Auto and other media browsers can list
@@ -170,16 +173,17 @@ class PlaybackService : MediaLibraryService() {
                 .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build(),
         ).build()
 
-    /**
-     * The app was swiped away from the recent apps list. Music that is playing (a scheduled or Bluetooth playlist, or
-     * anything else) keeps playing until its end; only a paused / finished player is shut down with its notification.
-     */
+    /** Keep audio playback alive when the app task is removed, but stop video and inactive playback. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = PlayerHolder.peek()
         val playing = p != null && p.playWhenReady && p.mediaItemCount > 0 &&
             p.playbackState != androidx.media3.common.Player.STATE_ENDED
-        if (!playing) {
+        val currentItemIsVideo = p?.let {
+            PlayerHolder.entries.value.getOrNull(it.currentMediaItemIndex)?.format == "MP4"
+        } == true
+        if (shouldStopPlaybackOnTaskRemoved(playing, currentItemIsVideo)) {
             PlayerHolder.clear(this)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
@@ -187,6 +191,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         // never leave sound playing without a notification to control it
         PlayerHolder.peek()?.pause()
+        stopForeground(STOP_FOREGROUND_REMOVE)
         session?.release()   // the player itself stays alive in PlayerHolder
         session = null
         super.onDestroy()
