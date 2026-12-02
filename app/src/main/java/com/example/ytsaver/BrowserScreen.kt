@@ -29,9 +29,8 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,6 +39,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,8 +57,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -65,11 +65,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -89,9 +91,10 @@ import java.net.URLEncoder
 private const val SEARCH_URL = "https://www.google.com/search?q="
 private const val MINI_VIDEO_MODE_JS = """(function(){
     var videos=Array.from(document.querySelectorAll('video'));
-    var active=videos.find(function(v){return !v.paused&&!v.ended;})||videos.find(function(v){return v.dataset.vvMini;});
+    var active=videos.find(function(v){return v.dataset.vvMini;})||videos.find(function(v){return !v.paused&&!v.ended;})||videos.find(function(v){return !v.ended&&v.readyState>0;});
+    if(!active)return;
     videos.forEach(function(v){delete v.dataset.vvMini;});
-    if(active)active.dataset.vvMini='1';
+    active.dataset.vvMini='1';
     var s=document.getElementById('__vv_mini_video_style');
     if(!s){s=document.createElement('style');s.id='__vv_mini_video_style';document.head.appendChild(s);}
     s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
@@ -101,6 +104,31 @@ private const val RESTORE_VIDEO_MODE_JS = """(function(){
     if(s)s.remove();
     document.querySelectorAll('video[data-vv-mini]').forEach(function(v){delete v.dataset.vvMini;});
 })()"""
+private const val PAUSE_BROWSER_MEDIA_JS = """(function(){
+    document.querySelectorAll('video,audio').forEach(function(media){media.pause();});
+})()"""
+
+internal enum class BrowserPipAction { TOGGLE, SEEK_BACK, SEEK_FORWARD, STOP }
+
+internal fun interface BrowserPipActionHandler {
+    fun perform(action: BrowserPipAction)
+}
+
+internal object BrowserPipActionBridge {
+    @Volatile private var handler: BrowserPipActionHandler? = null
+
+    fun register(actionHandler: BrowserPipActionHandler) {
+        handler = actionHandler
+    }
+
+    fun unregister(actionHandler: BrowserPipActionHandler) {
+        if (handler === actionHandler) handler = null
+    }
+
+    fun dispatch(action: BrowserPipAction) {
+        handler?.perform(action)
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -570,9 +598,13 @@ fun BrowserScreen(
     var songBusy by remember { mutableStateOf(false) }
     var songChoice by remember { mutableStateOf<SongPage?>(null) }
     var videoPlaying by remember { mutableStateOf(false) }
+    var miniControlsVisible by remember { mutableStateOf(false) }
+    var miniControlsLocked by remember { mutableStateOf(false) }
     var miniDragOffset by remember { mutableStateOf(IntOffset.Zero) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
+    val onCloseNow by rememberUpdatedState(onClose)
+    val onExpandNow by rememberUpdatedState(onExpand)
     val miniMinX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
     val miniMinY = with(density) { -(configuration.screenHeightDp.dp - 184.dp - 48.dp).toPx().roundToInt() }
     val miniDismissThreshold = with(density) { 120.dp.toPx() }
@@ -777,13 +809,76 @@ fun BrowserScreen(
     LaunchedEffect(web) {
         while (isActive) {
             web.evaluateJavascript(
-                "(function(){return Array.from(document.querySelectorAll('video')).some(function(v){return !v.paused&&!v.ended;});})()",
+                "(function(){var videos=Array.from(document.querySelectorAll('video'));var active=videos.find(function(v){return !v.paused&&!v.ended;});if(active){videos.forEach(function(v){delete v.dataset.vvMini;});active.dataset.vvMini='1';return true;}return false;})()",
             ) { result ->
                 videoPlaying = result == "true"
+                web.keepScreenOn = videoPlaying
                 reportVideoPlaying(videoPlaying)
             }
             delay(700)
         }
+    }
+
+    LaunchedEffect(miniMode, miniControlsVisible) {
+        if (miniMode && miniControlsVisible) {
+            delay(4000)
+            miniControlsVisible = false
+        }
+    }
+
+    fun stopBrowserPlayback() {
+        var closed = false
+        fun finishClose() {
+            if (closed) return
+            closed = true
+            web.keepScreenOn = false
+            web.onPause()
+            videoPlaying = false
+            reportVideoPlaying(false)
+            onCloseNow()
+        }
+        web.postDelayed({ finishClose() }, 300)
+        web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS) { finishClose() }
+    }
+
+    val pipActionHandler = remember(web) {
+        BrowserPipActionHandler { action ->
+            if (action == BrowserPipAction.STOP) {
+                stopBrowserPlayback()
+            } else {
+                val script = when (action) {
+                    BrowserPipAction.TOGGLE ->
+                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v){if(v.paused){v.play().catch(function(){});}else{v.pause();}}})()"
+                    BrowserPipAction.SEEK_BACK ->
+                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v)v.currentTime=Math.max(0,v.currentTime-10);})()"
+                    BrowserPipAction.SEEK_FORWARD ->
+                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v)v.currentTime=Math.min(v.duration||Infinity,v.currentTime+10);})()"
+                    BrowserPipAction.STOP -> ""
+                }
+                if (script.isNotEmpty()) web.evaluateJavascript(script, null)
+            }
+        }
+    }
+    DisposableEffect(pipActionHandler) {
+        BrowserPipActionBridge.register(pipActionHandler)
+        onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
+    }
+
+    fun toggleBrowserPlayback() {
+        pipActionHandler.perform(BrowserPipAction.TOGGLE)
+    }
+
+    fun seekBrowserVideo(action: BrowserPipAction) {
+        pipActionHandler.perform(action)
+    }
+
+    fun expandBrowserVideo() {
+        web.evaluateJavascript(
+            "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v&&v.requestFullscreen)v.requestFullscreen().catch(function(){});})()",
+            null,
+        )
+        (web.parent as? ViewGroup)?.removeView(web)
+        onExpandNow()
     }
 
     LaunchedEffect(web, current, miniMode) {
@@ -854,15 +949,18 @@ fun BrowserScreen(
     DisposableEffect(Unit) {
         onDispose {
             reportVideoPlaying(false)
+            web.keepScreenOn = false
             CookieManager.getInstance().flush()     // keeps the logins for next time
             web.stopLoading()
+            web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS, null)
+            web.onPause()
             (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
         }
     }
     BackHandler {
         when {
-            miniMode -> onClose()
+            miniMode -> stopBrowserPlayback()
             customView != null -> { chromeClient.onHideCustomView() }
             popup != null -> { popup = null }
             web.canGoBack() -> { web.goBack() }
@@ -871,81 +969,44 @@ fun BrowserScreen(
     }
 
     Box(
-        modifier.then(
-            if (miniMode && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.offset { miniDragOffset } else Modifier,
-        ).then(
-            if (miniMode) Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(16.dp))
-            else Modifier,
-        ),
+        modifier
+            .then(if (miniMode && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.offset { miniDragOffset } else Modifier)
+            .then(
+                if (miniMode && !miniControlsLocked && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.dragMiniVideoWindow(
+                    onDrag = { x, y -> miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY) },
+                    onDismiss = ::stopBrowserPlayback,
+                    dismissThreshold = miniDismissThreshold,
+                ) else Modifier,
+            ),
     ) {
         if (miniMode) {
-            AndroidView(factory = { web }, modifier = Modifier.fillMaxSize().background(Color.Black))
-            Row(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
-                    .padding(horizontal = 8.dp)
-                    .then(
-                        if ((ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.dragMiniVideoWindow(
-                            onDrag = { x, y ->
-                                miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY)
-                            },
-                            onDismiss = onClose,
-                            dismissThreshold = miniDismissThreshold,
-                        ) else Modifier,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    pageTitle.ifBlank { hostOf(current) },
-                    Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    maxLines = 1,
-                    fontSize = 12.sp,
-                )
-                val playbackDescription = if (videoPlaying) {
-                    tr("Pause video", "إيقاف الفيديو مؤقتًا")
-                } else {
-                    tr("Play video", "تشغيل الفيديو")
-                }
-                IconButton(
-                    onClick = {
-                        web.evaluateJavascript(
-                            "(function(){var v=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.paused&&!x.ended;})||document.querySelector('video');if(v){if(v.paused){v.play();}else{v.pause();}}})()",
-                            null,
-                        )
-                    },
-                    enabled = web.url != null,
-                    modifier = Modifier.size(36.dp).semantics {
-                        contentDescription = playbackDescription
-                    },
-                ) {
-                    if (videoPlaying) {
-                        Row(
-                            Modifier.size(16.dp, 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.width(5.dp).height(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(1.dp)))
-                            Box(Modifier.width(5.dp).height(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(1.dp)))
-                        }
-                    } else {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+            AndroidView(
+                factory = {
+                    web.setOnTouchListener { _, event ->
+                        if (event.action == android.view.MotionEvent.ACTION_DOWN) miniControlsVisible = true
+                        false
                     }
-                }
-                TextButton(
-                    onClick = {
-                        (web.parent as? ViewGroup)?.removeView(web)
-                        onExpand()
-                    },
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                    Text(tr("Open", "فتح"), color = MaterialTheme.colorScheme.onPrimary, fontSize = 11.sp)
-                }
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = MaterialTheme.colorScheme.onPrimary)
-                }
+                    web
+                },
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+            )
+            val isPictureInPicture = (ctx as? android.app.Activity)?.isInPictureInPictureMode == true
+            if (miniControlsLocked && !isPictureInPicture) {
+                Box(Modifier.fillMaxSize().clickable(onClick = {}))
+            }
+            if (!isPictureInPicture && (miniControlsVisible || miniControlsLocked)) {
+                BrowserMiniVideoControls(
+                    title = pageTitle.ifBlank { hostOf(current) },
+                    playing = videoPlaying,
+                    locked = miniControlsLocked,
+                    onToggle = ::toggleBrowserPlayback,
+                    onSeekBack = { seekBrowserVideo(BrowserPipAction.SEEK_BACK) },
+                    onSeekForward = { seekBrowserVideo(BrowserPipAction.SEEK_FORWARD) },
+                    onToggleLock = { miniControlsLocked = !miniControlsLocked },
+                    onFullscreen = ::expandBrowserVideo,
+                    onDismiss = ::stopBrowserPlayback,
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                )
             }
         } else {
         Column(Modifier.fillMaxSize()) {
@@ -954,7 +1015,7 @@ fun BrowserScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onClose) {
+                IconButton(onClick = ::stopBrowserPlayback) {
                     Icon(Icons.Filled.Close, contentDescription = tr("Close browser", "إغلاق المتصفح"))
                 }
                 IconButton(onClick = {
@@ -1186,6 +1247,69 @@ fun BrowserScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun BrowserMiniVideoControls(
+    title: String,
+    playing: Boolean,
+    locked: Boolean,
+    onToggle: () -> Unit,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit,
+    onToggleLock: () -> Unit,
+    onFullscreen: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                Modifier.weight(1f),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontSize = 12.sp,
+            )
+            IconButton(onClick = onToggleLock, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    if (locked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                    contentDescription = if (locked) tr("Unlock mini player", "إلغاء قفل المشغل المصغّر") else tr("Lock mini player", "قفل المشغل المصغّر"),
+                    tint = Color.White,
+                )
+            }
+            TextButton(onClick = onFullscreen, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text(tr("Fullscreen", "ملء الشاشة"), color = Color.White, fontSize = 11.sp)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = tr("Stop and close video", "إيقاف الفيديو وإغلاقه"), tint = Color.White)
+            }
+        }
+        if (!locked) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onSeekBack) {
+                    Icon(painterResource(R.drawable.ic_replay_10), contentDescription = tr("Back 10 seconds", "الرجوع 10 ثوانٍ"), tint = Color.White)
+                }
+                IconButton(onClick = onToggle) {
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (playing) tr("Pause video", "إيقاف الفيديو مؤقتًا") else tr("Play video", "تشغيل الفيديو"),
+                        tint = Color.White,
+                    )
+                }
+                IconButton(onClick = onSeekForward) {
+                    Icon(painterResource(R.drawable.ic_forward_10), contentDescription = tr("Forward 10 seconds", "التقديم 10 ثوانٍ"), tint = Color.White)
+                }
+            }
+        }
     }
 }
 
