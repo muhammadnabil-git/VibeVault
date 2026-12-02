@@ -5,7 +5,8 @@ import android.view.LayoutInflater
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
@@ -93,18 +95,37 @@ fun Modifier.dragMiniVideoWindow(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     return pointerInput(dismissThreshold) {
-        var totalY = 0f
-        detectDragGestures(
-            onDragStart = { totalY = 0f },
-            onDragEnd = {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var lastPosition = down.position
+            var accumulatedX = 0f
+            var totalY = 0f
+            var dragging = false
+            val touchSlop = viewConfiguration.touchSlop
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                val deltaX = change.position.x - lastPosition.x
+                val deltaY = change.position.y - lastPosition.y
+                lastPosition = change.position
+                if (change.pressed) {
+                    accumulatedX += deltaX
+                    totalY += deltaY
+                    if (!dragging && accumulatedX * accumulatedX + totalY * totalY > touchSlop * touchSlop) {
+                        dragging = true
+                        currentOnDrag(accumulatedX, totalY)
+                        change.consume()
+                    } else if (dragging) {
+                        currentOnDrag(deltaX, deltaY)
+                        change.consume()
+                    }
+                }
+                if (!change.pressed) break
+            }
+            if (dragging) {
                 if (shouldDismissMiniVideoOnSwipe(totalY, dismissThreshold)) currentOnDismiss()
-            },
-            onDrag = { change, amount ->
-                totalY += amount.y
-                currentOnDrag(amount.x, amount.y)
-                change.consume()
-            },
-        )
+            }
+        }
     }
 }
 
@@ -139,8 +160,12 @@ fun MiniVideoWindow(
     ) {
         Box(
             Modifier.fillMaxSize().then(
-                if (!pictureInPicture && !touchLocked) Modifier.dragMiniVideoWindow(
-                    onDrag = { x, y -> dragOffset = miniVideoOffsetAfterDrag(dragOffset, x, y, minX, minY) },
+                if (!pictureInPicture) Modifier.dragMiniVideoWindow(
+                    onDrag = { x, y ->
+                        if (!touchLocked) {
+                            dragOffset = miniVideoOffsetAfterDrag(dragOffset, x, y, minX, minY)
+                        }
+                    },
                     onDismiss = onDismiss,
                     dismissThreshold = dismissThreshold,
                 ) else Modifier,
