@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -39,6 +40,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 @OptIn(UnstableApi::class)
 internal fun createTextureVideoPlayerView(context: Context): PlayerView =
@@ -49,6 +51,12 @@ enum class VideoMiniSource {
     SEARCH_PREVIEW,
     BROWSER,
 }
+
+data class BrowserNativePipHandoff(
+    val item: HistoryItem,
+    val positionMs: Long,
+    val headers: Map<String, String>,
+)
 
 internal object PipVideoActionBridge {
     @Volatile private var previewPlayer: Player? = null
@@ -150,7 +158,6 @@ fun Modifier.dragMiniVideoWindow(
     onDismiss: () -> Unit,
     dismissThreshold: Float,
     onResize: ((Float, Float) -> Unit)? = null,
-    resizeHandleSize: Float = 0f,
 ): Modifier {
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
@@ -162,12 +169,34 @@ fun Modifier.dragMiniVideoWindow(
             var accumulatedX = 0f
             var totalY = 0f
             var dragging = false
-            val resizing = currentOnResize != null &&
-                down.position.x <= resizeHandleSize &&
-                down.position.y >= size.height - resizeHandleSize
+            var pinching = false
+            var lastPinchDistance = 0f
             val touchSlop = viewConfiguration.touchSlop
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size >= 2 && currentOnResize != null) {
+                    val first = pressed[0].position
+                    val second = pressed[1].position
+                    val deltaX = first.x - second.x
+                    val deltaY = first.y - second.y
+                    val distance = sqrt(deltaX * deltaX + deltaY * deltaY)
+                    if (pinching) {
+                        val delta = distance - lastPinchDistance
+                        if (kotlin.math.abs(delta) > 0.1f) currentOnResize?.invoke(delta, delta)
+                    } else {
+                        pinching = true
+                        dragging = false
+                    }
+                    lastPinchDistance = distance
+                    pressed.forEach { it.consume() }
+                    continue
+                }
+                if (pinching) {
+                    if (pressed.isEmpty()) break
+                    event.changes.forEach { it.consume() }
+                    continue
+                }
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 val deltaX = change.position.x - lastPosition.x
                 val deltaY = change.position.y - lastPosition.y
@@ -177,18 +206,16 @@ fun Modifier.dragMiniVideoWindow(
                     totalY += deltaY
                     if (!dragging && accumulatedX * accumulatedX + totalY * totalY > touchSlop * touchSlop) {
                         dragging = true
-                        if (resizing) currentOnResize?.invoke(-accumulatedX, -totalY)
-                        else currentOnDrag(accumulatedX, totalY)
+                        currentOnDrag(accumulatedX, totalY)
                         change.consume()
                     } else if (dragging) {
-                        if (resizing) currentOnResize?.invoke(-deltaX, -deltaY)
-                        else currentOnDrag(deltaX, deltaY)
+                        currentOnDrag(deltaX, deltaY)
                         change.consume()
                     }
                 }
                 if (!change.pressed) break
             }
-            if (dragging && !resizing) {
+            if (dragging && !pinching) {
                 if (shouldDismissMiniVideoOnSwipe(totalY, dismissThreshold)) currentOnDismiss()
             }
         }
@@ -215,7 +242,6 @@ fun MiniVideoWindow(
     val minX = with(density) { -(configuration.screenWidthDp.dp - windowWidth - 24.dp).toPx() }
     val minY = with(density) { -(configuration.screenHeightDp.dp - windowHeight - 48.dp).toPx() }
     val dismissThreshold = with(density) { 120.dp.toPx() }
-    val resizeGrip = with(density) { 40.dp.toPx() }
     val minWidthPx = with(density) { 160.dp.toPx() }
     val maxWidthPx = with(density) { (configuration.screenWidthDp.dp - 24.dp).toPx() }
     val maxHeightPx = with(density) { (configuration.screenHeightDp.dp - 48.dp).toPx() }
@@ -229,7 +255,7 @@ fun MiniVideoWindow(
             modifier.offset { IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt()) }
                 .width(windowWidth).height(windowHeight)
         },
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(if (pictureInPicture) 0.dp else 16.dp),
         color = androidx.compose.ui.graphics.Color.Black,
         contentColor = androidx.compose.ui.graphics.Color.White,
         shadowElevation = 12.dp,
@@ -244,19 +270,18 @@ fun MiniVideoWindow(
                     },
                     onDismiss = onDismiss,
                     dismissThreshold = dismissThreshold,
-                    onResize = { x, y ->
-                        val (width, _) = miniVideoSizeAfterResize(
-                            with(density) { windowWidth.toPx() },
-                            with(density) { windowHeight.toPx() },
-                            x,
-                            y,
-                            minWidthPx,
-                            maxWidthPx,
-                            maxHeightPx,
-                        )
-                        windowWidth = with(density) { width.toDp() }
-                    },
-                    resizeHandleSize = resizeGrip,
+                    onResize = if (touchLocked) null else { x, y ->
+                            val (width, _) = miniVideoSizeAfterResize(
+                                with(density) { windowWidth.toPx() },
+                                with(density) { windowHeight.toPx() },
+                                x,
+                                y,
+                                minWidthPx,
+                                maxWidthPx,
+                                maxHeightPx,
+                            )
+                            windowWidth = with(density) { width.toDp() }
+                        },
                 ) else Modifier,
             ),
         ) {
@@ -282,7 +307,7 @@ fun MiniVideoWindow(
                     it.useController = !touchLocked || pictureInPicture
                 },
                 onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(if (pictureInPicture) 0.dp else 16.dp)),
             )
             if (!pictureInPicture && touchLocked) {
                 Box(
@@ -318,19 +343,6 @@ fun MiniVideoWindow(
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = androidx.compose.ui.graphics.Color.White)
                     }
-                }
-            }
-            if (!pictureInPicture) {
-                Box(
-                    Modifier.align(Alignment.BottomStart)
-                        .size(32.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
-                            RoundedCornerShape(topEnd = 8.dp),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("↖", color = androidx.compose.ui.graphics.Color.White, fontSize = 16.sp)
                 }
             }
         }

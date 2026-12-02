@@ -80,8 +80,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import java.net.URI
@@ -112,6 +115,12 @@ private const val BROWSER_PLAYBACK_STATE_JS = """(function(){
     var videos=Array.from(document.querySelectorAll('video'));
     var video=videos.find(function(v){return !v.paused&&!v.ended;})||document.querySelector('video[data-vv-mini]')||videos.find(function(v){return !v.ended;});
     return !!(video&&!video.paused&&!video.ended);
+})()"""
+private const val BROWSER_POSITION_JS = """(function(){
+    var player=document.querySelector('.html5-video-player');
+    try{if(player&&typeof player.getCurrentTime==='function')return Math.floor(player.getCurrentTime()*1000);}catch(e){}
+    var video=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(v){return !v.ended;});
+    return video?Math.floor(video.currentTime*1000):0;
 })()"""
 private const val RESUME_BROWSER_VIDEO_JS = """(function(){
     var player=document.querySelector('.html5-video-player');
@@ -613,6 +622,8 @@ fun BrowserScreen(
     onHome: (Boolean) -> Unit = { onClose() },
     onExpand: () -> Unit = {},
     onVideoPlayingChanged: (Boolean) -> Unit = {},
+    onNativePipHandoffPrepared: (BrowserNativePipHandoff?) -> Unit = {},
+    onBrowserVideoPositionChanged: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -652,8 +663,11 @@ fun BrowserScreen(
     var miniDragOffset by remember { mutableStateOf(Offset.Zero) }
     var miniWindowWidth by remember { mutableStateOf(232.dp) }
     var miniTransitionGraceUntil by remember { mutableLongStateOf(0L) }
+    var browserVideoPositionMs by remember { mutableLongStateOf(0L) }
     var browserClosing by remember { mutableStateOf(false) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
+    val reportNativePipHandoff by rememberUpdatedState(onNativePipHandoffPrepared)
+    val reportBrowserVideoPosition by rememberUpdatedState(onBrowserVideoPositionChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
     val videoPlayingNow by rememberUpdatedState(videoPlaying)
     val onCloseNow by rememberUpdatedState(onClose)
@@ -662,7 +676,6 @@ fun BrowserScreen(
     val miniMinX = with(density) { -(configuration.screenWidthDp.dp - miniWindowWidth - 24.dp).toPx() }
     val miniMinY = with(density) { -(configuration.screenHeightDp.dp - miniWindowHeight - 48.dp).toPx() }
     val miniDismissThreshold = with(density) { 120.dp.toPx() }
-    val miniResizeGrip = with(density) { 40.dp.toPx() }
     val miniMinWidthPx = with(density) { 180.dp.toPx() }
     val miniMaxWidthPx = with(density) { (configuration.screenWidthDp.dp - 24.dp).toPx() }
     val miniMaxHeightPx = with(density) { (configuration.screenHeightDp.dp - 48.dp).toPx() }
@@ -877,8 +890,58 @@ fun BrowserScreen(
                 web.keepScreenOn = playing
                 reportVideoPlaying(playing)
             }
+            web.evaluateJavascript(BROWSER_POSITION_JS) { result ->
+                result.toLongOrNull()?.let { position ->
+                    browserVideoPositionMs = position.coerceAtLeast(0L)
+                    reportBrowserVideoPosition(browserVideoPositionMs)
+                }
+            }
             delay(700)
         }
+    }
+
+    LaunchedEffect(current, videoPlaying) {
+        reportNativePipHandoff(null)
+        if (!videoPlaying || !current.startsWith("http")) {
+            return@LaunchedEffect
+        }
+        val pageUrl = current
+        val stream = try {
+            withContext(Dispatchers.IO) {
+                val app = ctx.applicationContext as? android.app.Application
+                if (app != null && DownloadEngine.ensureInit(app)) {
+                    FeedLoader.playableStream(pageUrl, audio = false)
+                } else {
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("BrowserScreen", "Unable to prepare browser video for native PiP", e)
+            null
+        }
+        if (pageUrl != current || !videoPlaying) return@LaunchedEffect
+        val videoUrl = stream?.urls?.firstOrNull()
+        if (stream == null || !stream.hasVideo || videoUrl.isNullOrBlank()) {
+            reportNativePipHandoff(null)
+            return@LaunchedEffect
+        }
+        stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
+        val safeTitle = pageTitle.ifBlank { hostOf(pageUrl) }.replace('/', ' ').trim().ifBlank { "Video" }
+        val item = HistoryItem(
+            name = "$safeTitle.mp4",
+            format = "MP4",
+            quality = stream.quality ?: 0,
+            sizeBytes = 0L,
+            timeMillis = System.currentTimeMillis(),
+            location = "Online",
+            uri = videoUrl,
+            sourceUrl = pageUrl,
+            streamUrls = stream.urls,
+            availableVideoQualities = stream.availableQualities,
+        )
+        reportNativePipHandoff(BrowserNativePipHandoff(item, browserVideoPositionMs, stream.headers))
     }
 
     LaunchedEffect(miniMode, systemPictureInPicture) {
@@ -1069,6 +1132,7 @@ fun BrowserScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { web.onResume() }
     DisposableEffect(Unit) {
         onDispose {
+            reportNativePipHandoff(null)
             reportVideoPlaying(false)
             web.keepScreenOn = false
             CookieManager.getInstance().flush()     // keeps the logins for next time
@@ -1097,6 +1161,7 @@ fun BrowserScreen(
         modifier
             .then(if (miniMode && !inSystemPip) Modifier.offset { IntOffset(miniDragOffset.x.roundToInt(), miniDragOffset.y.roundToInt()) } else Modifier)
             .then(if (miniMode && !inSystemPip) Modifier.width(miniWindowWidth).height(miniWindowHeight) else Modifier)
+            .then(if (miniMode && !inSystemPip) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
             .then(
                 if (miniMode && !inSystemPip) Modifier.dragMiniVideoWindow(
                     onDrag = { x, y ->
@@ -1106,7 +1171,7 @@ fun BrowserScreen(
                     },
                     onDismiss = ::stopBrowserPlayback,
                     dismissThreshold = miniDismissThreshold,
-                    onResize = { x, y ->
+                    onResize = if (miniControlsLocked) null else { x, y ->
                         val (width, _) = miniVideoSizeAfterResize(
                             with(density) { miniWindowWidth.toPx() },
                             with(density) { miniWindowHeight.toPx() },
@@ -1118,7 +1183,6 @@ fun BrowserScreen(
                         )
                         miniWindowWidth = with(density) { width.toDp() }
                     },
-                    resizeHandleSize = miniResizeGrip,
                 ) else Modifier,
             ),
     ) {
@@ -1325,16 +1389,6 @@ fun BrowserScreen(
                     onDismiss = ::stopBrowserPlayback,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 )
-            }
-            if (!isPictureInPicture) {
-                Box(
-                    Modifier.align(Alignment.BottomStart)
-                        .size(32.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(topEnd = 8.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("↖", color = Color.White, fontSize = 16.sp)
-                }
             }
         }
 

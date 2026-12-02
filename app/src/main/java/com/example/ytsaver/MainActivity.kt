@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
     @Volatile private var pictureInPictureEligible = false
     @Volatile private var pictureInPictureVideoSource: VideoMiniSource? = null
     @Volatile private var pictureInPictureVideoPlaying = false
+    @Volatile private var browserNativePipHandoff: BrowserNativePipHandoff? = null
+    private var completeBrowserPipHandoff: (() -> Unit)? = null
     private var wasInPictureInPicture = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,12 +126,47 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isFinishing || isInPictureInPictureMode) return
+        if (isFinishing || isInPictureInPictureMode) return
+        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) tryHandoffBrowserVideoToNativePlayer()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         pictureInPictureVideoSource?.let {
             params.setActions(videoPictureInPictureActions(it, pictureInPictureVideoPlaying))
         }
         enterPictureInPictureMode(params.build())
+    }
+
+    internal fun updateBrowserNativePipHandoff(handoff: BrowserNativePipHandoff?) {
+        browserNativePipHandoff = handoff
+        if (handoff != null &&
+            isInPictureInPictureMode &&
+            pictureInPictureVideoSource == VideoMiniSource.BROWSER
+        ) {
+            tryHandoffBrowserVideoToNativePlayer()
+        }
+    }
+
+    internal fun updateBrowserNativePipPosition(positionMs: Long) {
+        browserNativePipHandoff = browserNativePipHandoff?.copy(positionMs = positionMs)
+    }
+
+    internal fun tryHandoffBrowserVideoToNativePlayer(): Boolean {
+        val handoff = browserNativePipHandoff ?: return false
+        handoff.item.streamUrls.forEach { PlayerHolder.registerHeaders(it, handoff.headers) }
+        PlayerHolder.playNow(applicationContext, listOf(handoff.item))
+        PlayerHolder.peek()?.seekTo(handoff.positionMs)
+        browserNativePipHandoff = null
+        setPictureInPictureEligible(
+            eligible = true,
+            videoSource = VideoMiniSource.PLAYER,
+            videoPlaying = true,
+        )
+        completeBrowserPipHandoff?.invoke()
+        return true
+    }
+
+    internal fun setCompleteBrowserPipHandoff(callback: (() -> Unit)?) {
+        completeBrowserPipHandoff = callback
     }
 
     internal fun setPictureInPictureEligible(
@@ -389,6 +426,12 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         PipVideoActionBridge.setPreviewPlayer(
             if (pictureInPictureVideoSource == VideoMiniSource.SEARCH_PREVIEW) vm.feedPreviewPlayer else null,
         )
+        (ctx as? MainActivity)?.setCompleteBrowserPipHandoff {
+            miniVideoSource = VideoMiniSource.PLAYER
+            browserMiniPlayer = false
+            browserVideoPlaying = false
+            vm.closeBrowser()
+        }
         (ctx as? MainActivity)?.setPictureInPictureEligible(
             eligible = pictureInPictureVideoSource != null,
             videoSource = pictureInPictureVideoSource,
@@ -623,13 +666,19 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 systemPictureInPicture = isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
-                    goHomeWithBrowserState(active)
+                    if (active && (ctx as? MainActivity)?.tryHandoffBrowserVideoToNativePlayer() == true) {
+                        vm.goHome(keepFeedPreview = false)
+                    } else {
+                        goHomeWithBrowserState(active)
+                    }
                 },
                 onExpand = {
                     browserMiniPlayer = false
                     miniVideoSource = null
                 },
                 onVideoPlayingChanged = { browserVideoPlaying = it },
+                onNativePipHandoffPrepared = { (ctx as? MainActivity)?.updateBrowserNativePipHandoff(it) },
+                onBrowserVideoPositionChanged = { (ctx as? MainActivity)?.updateBrowserNativePipPosition(it) },
                 modifier = if (isPictureInPicture) {
                     Modifier.fillMaxSize()
                 } else if (browserMiniPlayer) {
