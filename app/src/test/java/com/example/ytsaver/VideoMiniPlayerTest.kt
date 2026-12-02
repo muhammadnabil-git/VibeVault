@@ -9,6 +9,14 @@ import org.junit.Test
 
 class VideoMiniPlayerTest {
     @Test
+    fun browserPlaybackSurvivesTransientPiPDetectionGapsButNotRegularBrowserPauses() {
+        assertTrue(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = true, wasPlaying = true))
+        assertFalse(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = true, wasPlaying = false))
+        assertFalse(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = false, wasPlaying = true))
+        assertTrue(browserVideoPlayingAfterPoll(reportedPlaying = true, miniMode = false, wasPlaying = false))
+    }
+
+    @Test
     fun activeVideoPlaybackIsDetectedFromTheLivePlayerState() {
         assertTrue(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = true, videoTrackEnabled = true))
         assertFalse(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = false, videoTrackEnabled = true))

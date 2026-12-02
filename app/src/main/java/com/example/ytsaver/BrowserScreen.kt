@@ -90,12 +90,14 @@ private const val SEARCH_URL = "https://www.google.com/search?q="
 private const val MINI_VIDEO_MODE_JS = """(function(){
     var videos=Array.from(document.querySelectorAll('video'));
     var active=videos.find(function(v){return v.dataset.vvMini;})||videos.find(function(v){return !v.paused&&!v.ended;})||videos.find(function(v){return !v.ended&&v.readyState>0;});
-    if(!active)return;
+    var player=document.querySelector('.html5-video-player');
+    var frame=Array.from(document.querySelectorAll('iframe')).find(function(f){return /youtube(-nocookie)?\.com\/embed/.test(f.src);});
+    if(!active&&!player&&!frame)return;
     videos.forEach(function(v){delete v.dataset.vvMini;});
-    active.dataset.vvMini='1';
+    if(active)active.dataset.vvMini='1';
     var s=document.getElementById('__vv_mini_video_style');
     if(!s){s=document.createElement('style');s.id='__vv_mini_video_style';document.head.appendChild(s);}
-    s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
+    s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}.html5-video-player{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;background:#000!important;z-index:2147483647!important}.html5-video-player *,video[data-vv-mini="1"]{visibility:visible!important}.html5-video-player video{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:contain!important}.html5-video-player iframe,iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
 })()"""
 private const val RESTORE_VIDEO_MODE_JS = """(function(){
     var s=document.getElementById('__vv_mini_video_style');
@@ -106,7 +108,7 @@ private const val ACTIVE_BROWSER_VIDEO_JS = """(function(){
     var videos=Array.from(document.querySelectorAll('video'));
     var active=videos.find(function(v){return !v.paused&&!v.ended;});
     if(active){videos.forEach(function(v){delete v.dataset.vvMini;});active.dataset.vvMini='1';return true;}
-    return false;
+    return !!document.querySelector('.html5-video-player .ytp-play-button[title^="Pause"],.html5-video-player .ytp-play-button[aria-label^="Pause"]');
 })()"""
 private const val PAUSE_BROWSER_MEDIA_JS = """(function(){
     document.querySelectorAll('video,audio').forEach(function(media){
@@ -121,6 +123,12 @@ private const val PAUSE_BROWSER_MEDIA_JS = """(function(){
 })()"""
 
 internal enum class BrowserPipAction { PREVIOUS, TOGGLE, NEXT, SEEK_BACK, SEEK_FORWARD, STOP }
+
+internal fun browserVideoPlayingAfterPoll(
+    reportedPlaying: Boolean,
+    miniMode: Boolean,
+    wasPlaying: Boolean,
+): Boolean = reportedPlaying || (miniMode && wasPlaying)
 
 internal fun interface BrowserPipActionHandler {
     fun perform(action: BrowserPipAction)
@@ -626,6 +634,7 @@ fun BrowserScreen(
     var browserClosing by remember { mutableStateOf(false) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
+    val videoPlayingNow by rememberUpdatedState(videoPlaying)
     val onCloseNow by rememberUpdatedState(onClose)
     val onExpandNow by rememberUpdatedState(onExpand)
     val miniMinX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
@@ -832,9 +841,14 @@ fun BrowserScreen(
     LaunchedEffect(web) {
         while (isActive) {
             web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
-                videoPlaying = result == "true"
-                web.keepScreenOn = videoPlaying
-                reportVideoPlaying(videoPlaying)
+                val playing = browserVideoPlayingAfterPoll(
+                    reportedPlaying = result == "true",
+                    miniMode = miniModeNow,
+                    wasPlaying = videoPlayingNow,
+                )
+                videoPlaying = playing
+                web.keepScreenOn = playing
+                reportVideoPlaying(playing)
             }
             delay(700)
         }
@@ -874,19 +888,28 @@ fun BrowserScreen(
                 stopBrowserPlayback()
             } else {
                 val script = when (action) {
-                    BrowserPipAction.TOGGLE ->
-                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v){if(v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}}})()"
+                    BrowserPipAction.TOGGLE -> {
+                        val shouldPlay = !videoPlayingNow
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(v){if($shouldPlay){var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}}if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${if (shouldPlay) "playVideo" else "pauseVideo"}',args:''}),'*');}return $shouldPlay;})()"
+                    }
                     BrowserPipAction.PREVIOUS ->
-                        "(function(){var b=document.querySelector('.ytp-prev-button,[aria-label*=Previous],[title*=Previous]');if(b){b.click();return;}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=0;})()"
+                        "(function(){var b=document.querySelector('.ytp-prev-button,[aria-label*=Previous],[title*=Previous]');var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(b)b.click();else if(f)f.contentWindow.postMessage(JSON.stringify({event:'command',func:'previousVideo',args:''}),'*');var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');return !!v&&!v.paused&&!v.ended;})()"
                     BrowserPipAction.NEXT ->
-                        "(function(){var b=document.querySelector('.ytp-next-button,[aria-label*=Next],[title*=Next]');if(b){b.click();return;}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v&&Number.isFinite(v.duration))v.currentTime=v.duration;})()"
+                        "(function(){var b=document.querySelector('.ytp-next-button,[aria-label*=Next],[title*=Next]');var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(b)b.click();else if(f)f.contentWindow.postMessage(JSON.stringify({event:'command',func:'nextVideo',args:''}),'*');var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');return !!v&&!v.paused&&!v.ended;})()"
                     BrowserPipAction.SEEK_BACK ->
-                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);})()"
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);return !!v&&!v.paused&&!v.ended;})()"
                     BrowserPipAction.SEEK_FORWARD ->
-                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=Math.min(v.duration||Infinity,v.currentTime+10);})()"
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');if(v)v.currentTime=Math.min(v.duration||Infinity,v.currentTime+10);return !!v&&!v.paused&&!v.ended;})()"
                     BrowserPipAction.STOP -> ""
                 }
-                if (script.isNotEmpty()) web.evaluateJavascript(script, null)
+                if (script.isNotEmpty()) {
+                    web.evaluateJavascript(script) { result ->
+                        val playing = result == "true"
+                        videoPlaying = playing
+                        web.keepScreenOn = playing
+                        reportVideoPlaying(playing)
+                    }
+                }
             }
         }
     }
@@ -897,7 +920,7 @@ fun BrowserScreen(
             if (wasPlaying) {
                 web.postDelayed({
                     web.evaluateJavascript(
-                        "(function(){var v=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.ended;});if(v&&v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}})()",
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.ended;});var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(v&&v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}if(f)f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:''}),'*');})()",
                         null,
                     )
                 }, 250)
@@ -928,7 +951,7 @@ fun BrowserScreen(
         if (systemPictureInPicture) {
             web.onResume()
             web.requestLayout()
-            web.evaluateJavascript(RESTORE_VIDEO_MODE_JS, null)
+            web.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
             return@LaunchedEffect
         }
         delay(100)
