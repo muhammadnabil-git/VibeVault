@@ -2,16 +2,17 @@ package com.example.ytsaver
 
 import android.content.Context
 import android.view.LayoutInflater
-import androidx.compose.foundation.BorderStroke
+import android.view.View
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -118,63 +119,93 @@ fun MiniVideoWindow(
     pictureInPicture: Boolean = false,
 ) {
     var dragOffset by remember { mutableStateOf(IntOffset.Zero) }
+    var controlsVisible by remember { mutableStateOf(false) }
+    var touchLocked by remember { mutableStateOf(false) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val minX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
-    val minY = with(density) { -(configuration.screenHeightDp.dp - 170.dp - 48.dp).toPx().roundToInt() }
+    val minY = with(density) { -(configuration.screenHeightDp.dp - 132.dp - 48.dp).toPx().roundToInt() }
     val dismissThreshold = with(density) { 120.dp.toPx() }
     Surface(
-        modifier = if (pictureInPicture) modifier.fillMaxSize() else modifier.offset { dragOffset }.width(232.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+        modifier = if (pictureInPicture) {
+            modifier.fillMaxSize()
+        } else {
+            modifier.offset { dragOffset }.width(232.dp).height(132.dp)
+        },
+        shape = RoundedCornerShape(0.dp),
+        color = androidx.compose.ui.graphics.Color.Black,
+        contentColor = androidx.compose.ui.graphics.Color.White,
         shadowElevation = 12.dp,
     ) {
-        Column {
-            if (!pictureInPicture) Row(
-                Modifier.fillMaxWidth().height(38.dp)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .padding(start = 12.dp)
-                    .dragMiniVideoWindow(
-                        onDrag = { x, y ->
-                            dragOffset = miniVideoOffsetAfterDrag(dragOffset, x, y, minX, minY)
-                        },
-                        onDismiss = onDismiss,
-                        dismissThreshold = dismissThreshold,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    title.ifBlank { tr("Now playing", "قيد التشغيل") },
-                    modifier = Modifier.weight(1f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
-                    Text(tr("Open", "فتح"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimary)
-                }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = MaterialTheme.colorScheme.onPrimary)
-                }
-            }
-
+        Box(
+            Modifier.fillMaxSize().then(
+                if (!pictureInPicture && !touchLocked) Modifier.dragMiniVideoWindow(
+                    onDrag = { x, y -> dragOffset = miniVideoOffsetAfterDrag(dragOffset, x, y, minX, minY) },
+                    onDismiss = onDismiss,
+                    dismissThreshold = dismissThreshold,
+                ) else Modifier,
+            ),
+        ) {
             AndroidView(
                 factory = { context ->
                     createTextureVideoPlayerView(context).apply {
                         this.player = player
-                        useController = true
+                        useController = !touchLocked || pictureInPicture
                         controllerShowTimeoutMs = 2500
                         controllerHideOnTouch = true
+                        controllerAutoShow = false
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                controlsVisible = visibility == View.VISIBLE && !pictureInPicture
+                            },
+                        )
+                        hideController()
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
                 },
-                update = { it.player = player },
+                update = {
+                    it.player = player
+                    it.useController = !touchLocked || pictureInPicture
+                },
                 onRelease = { it.player = null },
-                modifier = if (pictureInPicture) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(132.dp),
+                modifier = Modifier.fillMaxSize(),
             )
+            if (!pictureInPicture && touchLocked) {
+                Box(
+                    Modifier.fillMaxSize().clickable(onClick = {}),
+                )
+            }
+            if (!pictureInPicture && (controlsVisible || touchLocked)) {
+                Row(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title.ifBlank { tr("Now playing", "قيد التشغيل") },
+                        modifier = Modifier.weight(1f),
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = { touchLocked = !touchLocked }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = if (touchLocked) tr("Unlock mini player", "إلغاء قفل المشغل المصغّر") else tr("Lock mini player", "قفل المشغل المصغّر"),
+                            tint = if (touchLocked) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.65f),
+                        )
+                    }
+                    IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
+                        Text(tr("Fullscreen", "ملء الشاشة"), fontSize = 9.sp, color = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                }
+            }
         }
     }
 }

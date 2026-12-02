@@ -1,10 +1,13 @@
 package com.example.ytsaver
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -56,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private val vm: DownloaderViewModel by viewModels()
     private val pictureInPicture = mutableStateOf(false)
     @Volatile private var pictureInPictureEligible = false
+    @Volatile private var pictureInPictureBrowserActions = false
+    @Volatile private var pictureInPictureBrowserPlaying = false
+    private var wasInPictureInPicture = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,6 +118,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val action = intent.action
+        if (action?.startsWith(ACTION_BROWSER_PIP_PREFIX) == true) {
+            BrowserPipAction.values()
+                .firstOrNull { it.name == action.removePrefix(ACTION_BROWSER_PIP_PREFIX) }
+                ?.let(BrowserPipActionBridge::dispatch)
+            return
+        }
         handleIntent(intent, coldStart = false)
     }
 
@@ -119,24 +132,71 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isFinishing || isInPictureInPictureMode) return
-        enterPictureInPictureMode(
-            PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build(),
-        )
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
+        if (pictureInPictureBrowserActions) {
+            params.setActions(browserPictureInPictureActions(pictureInPictureBrowserPlaying))
+        }
+        enterPictureInPictureMode(params.build())
     }
 
-    internal fun setPictureInPictureEligible(eligible: Boolean) {
-        if (pictureInPictureEligible == eligible) return
+    internal fun setPictureInPictureEligible(
+        eligible: Boolean,
+        browserActionsEnabled: Boolean = false,
+        browserVideoPlaying: Boolean = false,
+    ) {
+        if (pictureInPictureEligible == eligible &&
+            pictureInPictureBrowserActions == browserActionsEnabled &&
+            pictureInPictureBrowserPlaying == browserVideoPlaying
+        ) return
         pictureInPictureEligible = eligible
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            setPictureInPictureParams(
-                PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .setAutoEnterEnabled(eligible)
-                    .build(),
-            )
-        }
+        pictureInPictureBrowserActions = browserActionsEnabled
+        pictureInPictureBrowserPlaying = browserVideoPlaying
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(eligible)
+        params.setActions(
+            if (browserActionsEnabled) browserPictureInPictureActions(browserVideoPlaying) else emptyList(),
+        )
+        setPictureInPictureParams(params.build())
+    }
+
+    private fun browserPictureInPictureActions(playing: Boolean): List<RemoteAction> = listOf(
+        browserPictureInPictureAction(
+            BrowserPipAction.SEEK_BACK,
+            L.t("Back 10 seconds", "الرجوع 10 ثوانٍ"),
+            R.drawable.ic_replay_10,
+        ),
+        browserPictureInPictureAction(
+            BrowserPipAction.TOGGLE,
+            if (playing) L.t("Pause video", "إيقاف الفيديو") else L.t("Play video", "تشغيل الفيديو"),
+            if (playing) R.drawable.ic_pause else R.drawable.ic_play,
+        ),
+        browserPictureInPictureAction(
+            BrowserPipAction.SEEK_FORWARD,
+            L.t("Forward 10 seconds", "التقديم 10 ثوانٍ"),
+            R.drawable.ic_forward_10,
+        ),
+        browserPictureInPictureAction(
+            BrowserPipAction.STOP,
+            L.t("Stop video", "إيقاف الفيديو"),
+            R.drawable.ic_stop,
+        ),
+    )
+
+    private fun browserPictureInPictureAction(
+        action: BrowserPipAction,
+        label: String,
+        iconResource: Int,
+    ): RemoteAction {
+        val intent = Intent(this, MainActivity::class.java)
+            .setAction("$ACTION_BROWSER_PIP_PREFIX${action.name}")
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            action.ordinal + 100,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return RemoteAction(Icon.createWithResource(this, iconResource), label, label, pendingIntent)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -144,6 +204,7 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
     }
 
@@ -155,8 +216,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         vm.appInForeground = false
+        if (isFinishing && wasInPictureInPicture) {
+            BrowserPipActionBridge.dispatch(BrowserPipAction.STOP)
+        }
         VaultStore.lock(applicationContext)      // the vault locks when the app goes to the background
         super.onStop()
+    }
+
+    private companion object {
+        const val ACTION_BROWSER_PIP_PREFIX = "com.example.ytsaver.action.BROWSER_PIP_"
     }
 
     /** Tapping the "download complete" notification opens the History tab (and the file details for groups). */
@@ -316,7 +384,14 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         browserVideoPlaying = browserVideoPlaying,
         browserOpen = browserUrl != null,
     )
-    SideEffect { (ctx as? MainActivity)?.setPictureInPictureEligible(activeVideoSource != null) }
+    SideEffect {
+        (ctx as? MainActivity)?.setPictureInPictureEligible(
+            eligible = activeVideoSource != null,
+            browserActionsEnabled = browserUrl != null &&
+                (browserVideoPlaying || browserMiniPlayer || isPictureInPicture),
+            browserVideoPlaying = browserVideoPlaying,
+        )
+    }
     LaunchedEffect(queue, feed.previewUrl, browserUrl, playerCurrentIsVideo) {
         if (miniVideoSource == VideoMiniSource.PLAYER && !playerCurrentIsVideo) miniVideoSource = null
         if (miniVideoSource == VideoMiniSource.SEARCH_PREVIEW && feed.previewUrl == null) miniVideoSource = null
