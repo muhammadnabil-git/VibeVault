@@ -118,9 +118,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action?.startsWith(ACTION_BROWSER_PIP_PREFIX) == true) {
+        val action = intent.action
+        if (action?.startsWith(ACTION_BROWSER_PIP_PREFIX) == true) {
             BrowserPipAction.values()
-                .firstOrNull { it.name == intent.action.removePrefix(ACTION_BROWSER_PIP_PREFIX) }
+                .firstOrNull { it.name == action.removePrefix(ACTION_BROWSER_PIP_PREFIX) }
                 ?.let(BrowserPipActionBridge::dispatch)
             return
         }

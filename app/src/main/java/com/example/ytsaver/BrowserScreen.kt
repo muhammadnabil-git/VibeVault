@@ -40,8 +40,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1277,9 +1275,9 @@ private fun BrowserMiniVideoControls(
             )
             IconButton(onClick = onToggleLock, modifier = Modifier.size(36.dp)) {
                 Icon(
-                    if (locked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                    Icons.Filled.Lock,
                     contentDescription = if (locked) tr("Unlock mini player", "إلغاء قفل المشغل المصغّر") else tr("Lock mini player", "قفل المشغل المصغّر"),
-                    tint = Color.White,
+                    tint = if (locked) Color.White else Color.White.copy(alpha = 0.65f),
                 )
             }
             TextButton(onClick = onFullscreen, contentPadding = PaddingValues(horizontal = 6.dp)) {
@@ -1299,11 +1297,11 @@ private fun BrowserMiniVideoControls(
                     Icon(painterResource(R.drawable.ic_replay_10), contentDescription = tr("Back 10 seconds", "الرجوع 10 ثوانٍ"), tint = Color.White)
                 }
                 IconButton(onClick = onToggle) {
-                    Icon(
-                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playing) tr("Pause video", "إيقاف الفيديو مؤقتًا") else tr("Play video", "تشغيل الفيديو"),
-                        tint = Color.White,
-                    )
+                    if (playing) {
+                        Text("Ⅱ", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = tr("Play video", "تشغيل الفيديو"), tint = Color.White)
+                    }
                 }
                 IconButton(onClick = onSeekForward) {
                     Icon(painterResource(R.drawable.ic_forward_10), contentDescription = tr("Forward 10 seconds", "التقديم 10 ثوانٍ"), tint = Color.White)

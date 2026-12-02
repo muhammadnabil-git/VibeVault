@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -194,9 +193,9 @@ fun MiniVideoWindow(
                     )
                     IconButton(onClick = { touchLocked = !touchLocked }, modifier = Modifier.size(36.dp)) {
                         Icon(
-                            if (touchLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            Icons.Filled.Lock,
                             contentDescription = if (touchLocked) tr("Unlock mini player", "إلغاء قفل المشغل المصغّر") else tr("Lock mini player", "قفل المشغل المصغّر"),
-                            tint = androidx.compose.ui.graphics.Color.White,
+                            tint = if (touchLocked) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.65f),
                         )
                     }
                     IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
