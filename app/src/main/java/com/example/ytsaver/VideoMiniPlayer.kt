@@ -52,7 +52,7 @@ enum class VideoMiniSource {
     BROWSER,
 }
 
-internal data class BrowserNativePipHandoff(
+data class BrowserNativePipHandoff(
     val item: HistoryItem,
     val positionMs: Long,
     val headers: Map<String, String>,
