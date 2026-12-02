@@ -889,7 +889,7 @@ fun BrowserScreen(
             } else {
                 val script = when (action) {
                     BrowserPipAction.TOGGLE -> {
-                        val shouldPlay = !videoPlayingNow.value
+                        val shouldPlay = !videoPlayingNow
                         "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('.html5-video-player video')||document.querySelector('video');var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(v){if($shouldPlay){var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}}if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${if (shouldPlay) "playVideo" else "pauseVideo"}',args:''}),'*');}return $shouldPlay;})()"
                     }
                     BrowserPipAction.PREVIOUS ->
