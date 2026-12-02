@@ -48,6 +48,45 @@ enum class VideoMiniSource {
     BROWSER,
 }
 
+internal object PipVideoActionBridge {
+    @Volatile private var previewPlayer: Player? = null
+
+    fun setPreviewPlayer(player: Player?) {
+        previewPlayer = player
+    }
+
+    fun dispatch(context: Context, source: VideoMiniSource, action: BrowserPipAction) {
+        if (source == VideoMiniSource.BROWSER) {
+            BrowserPipActionBridge.dispatch(action)
+            return
+        }
+        val player = when (source) {
+            VideoMiniSource.PLAYER -> PlayerHolder.peek()
+            VideoMiniSource.SEARCH_PREVIEW -> previewPlayer
+            VideoMiniSource.BROWSER -> null
+        } ?: return
+        when (action) {
+            BrowserPipAction.PREVIOUS -> player.seekToPreviousMediaItem()
+            BrowserPipAction.TOGGLE -> player.playWhenReady = !player.playWhenReady
+            BrowserPipAction.NEXT -> player.seekToNextMediaItem()
+            BrowserPipAction.SEEK_BACK -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+            BrowserPipAction.SEEK_FORWARD -> {
+                val target = player.currentPosition + 10_000L
+                player.seekTo(if (player.duration > 0) target.coerceAtMost(player.duration) else target)
+            }
+            BrowserPipAction.STOP -> when (source) {
+                VideoMiniSource.PLAYER -> PlayerHolder.clear(context.applicationContext)
+                VideoMiniSource.SEARCH_PREVIEW -> player.apply {
+                    playWhenReady = false
+                    stop()
+                    clearMediaItems()
+                }
+                VideoMiniSource.BROWSER -> Unit
+            }
+        }
+    }
+}
+
 fun isVideoMiniPlayerActive(
     currentItemIsVideo: Boolean,
     playerIsPlaying: Boolean,
