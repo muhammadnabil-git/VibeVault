@@ -17,12 +17,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -106,15 +108,32 @@ fun videoMiniSourceAfterHome(
 }
 
 fun miniVideoOffsetAfterDrag(
-    offset: IntOffset,
+    offset: Offset,
     dragX: Float,
     dragY: Float,
-    minX: Int,
-    minY: Int,
-): IntOffset = IntOffset(
-    x = (offset.x + dragX.roundToInt()).coerceIn(minX, 0),
-    y = (offset.y + dragY.roundToInt()).coerceIn(minY, 0),
+    minX: Float,
+    minY: Float,
+): Offset = Offset(
+    x = (offset.x + dragX).coerceIn(minX.coerceAtMost(0f), 0f),
+    y = (offset.y + dragY).coerceIn(minY.coerceAtMost(0f), 0f),
 )
+
+internal fun miniVideoSizeAfterResize(
+    width: Float,
+    height: Float,
+    dragX: Float,
+    dragY: Float,
+    minWidth: Float,
+    maxWidth: Float,
+    maxHeight: Float,
+): Pair<Float, Float> {
+    val aspectRatio = width / height
+    val widthDelta = maxOf(dragX, dragY * aspectRatio)
+    val upperWidth = minOf(maxWidth, maxHeight * aspectRatio).coerceAtLeast(1f)
+    val lowerWidth = minWidth.coerceAtMost(upperWidth)
+    val boundedWidth = (width + widthDelta).coerceIn(lowerWidth, upperWidth)
+    return boundedWidth to boundedWidth / aspectRatio
+}
 
 fun shouldDismissMiniVideoOnSwipe(totalY: Float, threshold: Float): Boolean = totalY > threshold
 
@@ -130,9 +149,12 @@ fun Modifier.dragMiniVideoWindow(
     onDrag: (Float, Float) -> Unit,
     onDismiss: () -> Unit,
     dismissThreshold: Float,
+    onResize: ((Float, Float) -> Unit)? = null,
+    resizeHandleSize: Float = 0f,
 ): Modifier {
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnResize by rememberUpdatedState(onResize)
     return pointerInput(dismissThreshold) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -140,6 +162,9 @@ fun Modifier.dragMiniVideoWindow(
             var accumulatedX = 0f
             var totalY = 0f
             var dragging = false
+            val resizing = currentOnResize != null &&
+                down.position.x <= resizeHandleSize &&
+                down.position.y >= size.height - resizeHandleSize
             val touchSlop = viewConfiguration.touchSlop
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -152,16 +177,18 @@ fun Modifier.dragMiniVideoWindow(
                     totalY += deltaY
                     if (!dragging && accumulatedX * accumulatedX + totalY * totalY > touchSlop * touchSlop) {
                         dragging = true
-                        currentOnDrag(accumulatedX, totalY)
+                        if (resizing) currentOnResize?.invoke(-accumulatedX, -totalY)
+                        else currentOnDrag(accumulatedX, totalY)
                         change.consume()
                     } else if (dragging) {
-                        currentOnDrag(deltaX, deltaY)
+                        if (resizing) currentOnResize?.invoke(-deltaX, -deltaY)
+                        else currentOnDrag(deltaX, deltaY)
                         change.consume()
                     }
                 }
                 if (!change.pressed) break
             }
-            if (dragging) {
+            if (dragging && !resizing) {
                 if (shouldDismissMiniVideoOnSwipe(totalY, dismissThreshold)) currentOnDismiss()
             }
         }
@@ -178,19 +205,29 @@ fun MiniVideoWindow(
     modifier: Modifier = Modifier,
     pictureInPicture: Boolean = false,
 ) {
-    var dragOffset by remember { mutableStateOf(IntOffset.Zero) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var windowWidth by remember { mutableStateOf(232.dp) }
     var controlsVisible by remember { mutableStateOf(false) }
     var touchLocked by remember { mutableStateOf(false) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val minX = with(density) { -(configuration.screenWidthDp.dp - 232.dp - 24.dp).toPx().roundToInt() }
-    val minY = with(density) { -(configuration.screenHeightDp.dp - 132.dp - 48.dp).toPx().roundToInt() }
+    val windowHeight = windowWidth * (9f / 16f)
+    val minX = with(density) { -(configuration.screenWidthDp.dp - windowWidth - 24.dp).toPx() }
+    val minY = with(density) { -(configuration.screenHeightDp.dp - windowHeight - 48.dp).toPx() }
     val dismissThreshold = with(density) { 120.dp.toPx() }
+    val resizeGrip = with(density) { 40.dp.toPx() }
+    val minWidthPx = with(density) { 160.dp.toPx() }
+    val maxWidthPx = with(density) { (configuration.screenWidthDp.dp - 24.dp).toPx() }
+    val maxHeightPx = with(density) { (configuration.screenHeightDp.dp - 48.dp).toPx() }
+    LaunchedEffect(minX, minY) {
+        dragOffset = miniVideoOffsetAfterDrag(dragOffset, 0f, 0f, minX, minY)
+    }
     Surface(
         modifier = if (pictureInPicture) {
             modifier.fillMaxSize()
         } else {
-            modifier.offset { dragOffset }.width(232.dp).height(132.dp)
+            modifier.offset { IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt()) }
+                .width(windowWidth).height(windowHeight)
         },
         shape = RoundedCornerShape(0.dp),
         color = androidx.compose.ui.graphics.Color.Black,
@@ -207,6 +244,19 @@ fun MiniVideoWindow(
                     },
                     onDismiss = onDismiss,
                     dismissThreshold = dismissThreshold,
+                    onResize = { x, y ->
+                        val (width, _) = miniVideoSizeAfterResize(
+                            with(density) { windowWidth.toPx() },
+                            with(density) { windowHeight.toPx() },
+                            x,
+                            y,
+                            minWidthPx,
+                            maxWidthPx,
+                            maxHeightPx,
+                        )
+                        windowWidth = with(density) { width.toDp() }
+                    },
+                    resizeHandleSize = resizeGrip,
                 ) else Modifier,
             ),
         ) {
@@ -268,6 +318,19 @@ fun MiniVideoWindow(
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = androidx.compose.ui.graphics.Color.White)
                     }
+                }
+            }
+            if (!pictureInPicture) {
+                Box(
+                    Modifier.align(Alignment.BottomStart)
+                        .size(32.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                            RoundedCornerShape(topEnd = 8.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("↖", color = androidx.compose.ui.graphics.Color.White, fontSize = 16.sp)
                 }
             }
         }

@@ -1,6 +1,6 @@
 package com.example.ytsaver
 
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,11 +9,47 @@ import org.junit.Test
 
 class VideoMiniPlayerTest {
     @Test
-    fun browserPlaybackSurvivesTransientPiPDetectionGapsButNotRegularBrowserPauses() {
-        assertTrue(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = true, wasPlaying = true))
-        assertFalse(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = true, wasPlaying = false))
-        assertFalse(browserVideoPlayingAfterPoll(reportedPlaying = false, miniMode = false, wasPlaying = true))
-        assertTrue(browserVideoPlayingAfterPoll(reportedPlaying = true, miniMode = false, wasPlaying = false))
+    fun browserPlaybackOnlySurvivesTransientPiPDetectionGapsDuringTransitionGrace() {
+        assertTrue(
+            browserVideoPlayingAfterPoll(
+                reportedPlaying = false,
+                miniMode = true,
+                wasPlaying = true,
+                transitionGraceActive = true,
+            ),
+        )
+        assertFalse(
+            browserVideoPlayingAfterPoll(
+                reportedPlaying = false,
+                miniMode = true,
+                wasPlaying = true,
+                transitionGraceActive = false,
+            ),
+        )
+        assertFalse(
+            browserVideoPlayingAfterPoll(
+                reportedPlaying = false,
+                miniMode = true,
+                wasPlaying = false,
+                transitionGraceActive = true,
+            ),
+        )
+        assertFalse(
+            browserVideoPlayingAfterPoll(
+                reportedPlaying = false,
+                miniMode = false,
+                wasPlaying = true,
+                transitionGraceActive = true,
+            ),
+        )
+        assertTrue(
+            browserVideoPlayingAfterPoll(
+                reportedPlaying = true,
+                miniMode = false,
+                wasPlaying = false,
+                transitionGraceActive = false,
+            ),
+        )
     }
 
     @Test
@@ -78,17 +114,48 @@ class VideoMiniPlayerTest {
     @Test
     fun miniPlayerDragMovesWithinScreenBounds() {
         assertEquals(
-            IntOffset(-120, -80),
-            miniVideoOffsetAfterDrag(IntOffset(-100, -60), -20f, -20f, -300, -400),
+            Offset(-120f, -80f),
+            miniVideoOffsetAfterDrag(Offset(-100f, -60f), -20f, -20f, -300f, -400f),
         )
         assertEquals(
-            IntOffset(0, 0),
-            miniVideoOffsetAfterDrag(IntOffset(-20, -10), 80f, 60f, -300, -400),
+            Offset(0f, 0f),
+            miniVideoOffsetAfterDrag(Offset(-20f, -10f), 80f, 60f, -300f, -400f),
         )
         assertEquals(
-            IntOffset(-300, -400),
-            miniVideoOffsetAfterDrag(IntOffset(-280, -390), -80f, -60f, -300, -400),
+            Offset(-300f, -400f),
+            miniVideoOffsetAfterDrag(Offset(-280f, -390f), -80f, -60f, -300f, -400f),
         )
+        assertEquals(
+            Offset(-12.4f, -8.6f),
+            miniVideoOffsetAfterDrag(Offset(-10f, -7f), -2.4f, -1.6f, -300f, -400f),
+        )
+    }
+
+    @Test
+    fun resizingKeepsAspectRatioAndStaysInsideBounds() {
+        val (width, height) = miniVideoSizeAfterResize(
+            width = 232f,
+            height = 132f,
+            dragX = 80f,
+            dragY = 20f,
+            minWidth = 160f,
+            maxWidth = 400f,
+            maxHeight = 300f,
+        )
+        assertEquals(312f, width, 0.01f)
+        assertEquals(312f * (132f / 232f), height, 0.01f)
+
+        val (boundedWidth, boundedHeight) = miniVideoSizeAfterResize(
+            width = 232f,
+            height = 132f,
+            dragX = 500f,
+            dragY = 500f,
+            minWidth = 160f,
+            maxWidth = 400f,
+            maxHeight = 180f,
+        )
+        assertTrue(boundedWidth <= 400f)
+        assertTrue(boundedHeight <= 180f)
     }
 
     @Test

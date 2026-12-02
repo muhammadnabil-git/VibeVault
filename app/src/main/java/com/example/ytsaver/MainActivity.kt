@@ -633,7 +633,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 modifier = if (isPictureInPicture) {
                     Modifier.fillMaxSize()
                 } else if (browserMiniPlayer) {
-                    Modifier.align(Alignment.BottomEnd).padding(12.dp).size(width = 232.dp, height = 184.dp)
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp)
                 } else {
                     Modifier.fillMaxSize()
                 },
