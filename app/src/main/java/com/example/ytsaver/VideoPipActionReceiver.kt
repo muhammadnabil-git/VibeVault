@@ -3,6 +3,8 @@ package com.example.ytsaver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 
 class VideoPipActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -13,7 +15,14 @@ class VideoPipActionReceiver : BroadcastReceiver() {
         val action = BrowserPipAction.values().firstOrNull { it.name == actionName } ?: return
         val sourceName = intent.getStringExtra(EXTRA_SOURCE) ?: return
         val source = VideoMiniSource.values().firstOrNull { it.name == sourceName } ?: return
-        PipVideoActionBridge.dispatch(context, source, action)
+        val pendingResult = goAsync()
+        Handler(Looper.getMainLooper()).post {
+            try {
+                PipVideoActionBridge.dispatch(context, source, action)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     companion object {
