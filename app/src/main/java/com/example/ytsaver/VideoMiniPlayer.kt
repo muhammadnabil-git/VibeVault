@@ -7,8 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,22 +97,32 @@ fun Modifier.dragMiniVideoWindow(
     return pointerInput(dismissThreshold) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var lastPosition = down.position
+            var accumulatedX = 0f
             var totalY = 0f
-            val dragStart = awaitTouchSlopOrCancellation(
-                pointerId = down.id,
-                pass = PointerEventPass.Initial,
-            ) { change, overSlop ->
-                totalY += overSlop.y
-                currentOnDrag(overSlop.x, overSlop.y)
-                change.consume()
-            }
-            if (dragStart != null) {
-                drag(dragStart.id, pass = PointerEventPass.Initial) { change ->
-                    val delta = change.positionChange()
-                    totalY += delta.y
-                    currentOnDrag(delta.x, delta.y)
-                    change.consume()
+            var dragging = false
+            val touchSlop = viewConfiguration.touchSlop
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                val deltaX = change.position.x - lastPosition.x
+                val deltaY = change.position.y - lastPosition.y
+                lastPosition = change.position
+                if (change.pressed) {
+                    accumulatedX += deltaX
+                    totalY += deltaY
+                    if (!dragging && accumulatedX * accumulatedX + totalY * totalY > touchSlop * touchSlop) {
+                        dragging = true
+                        currentOnDrag(accumulatedX, totalY)
+                        change.consume()
+                    } else if (dragging) {
+                        currentOnDrag(deltaX, deltaY)
+                        change.consume()
+                    }
                 }
+                if (!change.pressed) break
+            }
+            if (dragging) {
                 if (shouldDismissMiniVideoOnSwipe(totalY, dismissThreshold)) currentOnDismiss()
             }
         }
