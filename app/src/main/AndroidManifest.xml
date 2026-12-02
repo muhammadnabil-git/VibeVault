@@ -97,6 +97,10 @@
             android:name=".ScheduleReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".VideoPipActionReceiver"
+            android:exported="false" />
+
         <!-- keeps a scheduled playlist playing until its end, even when the app is closed -->
         <service
             android:name=".ScheduleService"

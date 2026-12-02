@@ -120,7 +120,7 @@ private const val PAUSE_BROWSER_MEDIA_JS = """(function(){
     window.stop();
 })()"""
 
-internal enum class BrowserPipAction { TOGGLE, SEEK_BACK, SEEK_FORWARD, STOP }
+internal enum class BrowserPipAction { PREVIOUS, TOGGLE, NEXT, SEEK_BACK, SEEK_FORWARD, STOP }
 
 internal fun interface BrowserPipActionHandler {
     fun perform(action: BrowserPipAction)
@@ -128,17 +128,26 @@ internal fun interface BrowserPipActionHandler {
 
 internal object BrowserPipActionBridge {
     @Volatile private var handler: BrowserPipActionHandler? = null
+    @Volatile private var pipEntered: ((Boolean) -> Unit)? = null
 
-    fun register(actionHandler: BrowserPipActionHandler) {
+    fun register(actionHandler: BrowserPipActionHandler, onPipEntered: (Boolean) -> Unit) {
         handler = actionHandler
+        pipEntered = onPipEntered
     }
 
     fun unregister(actionHandler: BrowserPipActionHandler) {
-        if (handler === actionHandler) handler = null
+        if (handler === actionHandler) {
+            handler = null
+            pipEntered = null
+        }
     }
 
     fun dispatch(action: BrowserPipAction) {
         handler?.perform(action)
+    }
+
+    fun onPictureInPictureEntered(wasPlaying: Boolean) {
+        pipEntered?.invoke(wasPlaying)
     }
 }
 
@@ -574,6 +583,7 @@ fun BrowserScreen(
     startUrl: String,
     onClose: () -> Unit,
     miniMode: Boolean = false,
+    systemPictureInPicture: Boolean = false,
     onHome: (Boolean) -> Unit = { onClose() },
     onExpand: () -> Unit = {},
     onVideoPlayingChanged: (Boolean) -> Unit = {},
@@ -866,18 +876,33 @@ fun BrowserScreen(
                 val script = when (action) {
                     BrowserPipAction.TOGGLE ->
                         "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v){if(v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}}})()"
+                    BrowserPipAction.PREVIOUS ->
+                        "(function(){var b=document.querySelector('.ytp-prev-button,[aria-label*=Previous],[title*=Previous]');if(b){b.click();return;}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=0;})()"
+                    BrowserPipAction.NEXT ->
+                        "(function(){var b=document.querySelector('.ytp-next-button,[aria-label*=Next],[title*=Next]');if(b){b.click();return;}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v&&Number.isFinite(v.duration))v.currentTime=v.duration;})()"
                     BrowserPipAction.SEEK_BACK ->
-                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v)v.currentTime=Math.max(0,v.currentTime-10);})()"
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);})()"
                     BrowserPipAction.SEEK_FORWARD ->
-                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v)v.currentTime=Math.min(v.duration||Infinity,v.currentTime+10);})()"
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v)v.currentTime=Math.min(v.duration||Infinity,v.currentTime+10);})()"
                     BrowserPipAction.STOP -> ""
                 }
                 if (script.isNotEmpty()) web.evaluateJavascript(script, null)
             }
         }
     }
-    DisposableEffect(pipActionHandler) {
-        BrowserPipActionBridge.register(pipActionHandler)
+    DisposableEffect(pipActionHandler, web) {
+        BrowserPipActionBridge.register(pipActionHandler) { wasPlaying ->
+            web.onResume()
+            web.requestLayout()
+            if (wasPlaying) {
+                web.postDelayed({
+                    web.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.ended;});if(v&&v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}})()",
+                        null,
+                    )
+                }, 250)
+            }
+        }
         onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
     }
 
@@ -898,8 +923,14 @@ fun BrowserScreen(
         onExpandNow()
     }
 
-    LaunchedEffect(web, current, miniMode) {
+    LaunchedEffect(web, current, miniMode, systemPictureInPicture) {
         web.settings.mediaPlaybackRequiresUserGesture = !miniMode
+        if (systemPictureInPicture) {
+            web.onResume()
+            web.requestLayout()
+            web.evaluateJavascript(RESTORE_VIDEO_MODE_JS, null)
+            return@LaunchedEffect
+        }
         delay(100)
         web.evaluateJavascript(if (miniMode) MINI_VIDEO_MODE_JS else RESTORE_VIDEO_MODE_JS, null)
     }

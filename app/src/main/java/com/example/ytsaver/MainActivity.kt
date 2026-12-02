@@ -118,13 +118,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val action = intent.action
-        if (action?.startsWith(ACTION_VIDEO_PIP_PREFIX) == true) {
-            BrowserPipAction.values()
-                .firstOrNull { it.name == action.removePrefix(ACTION_VIDEO_PIP_PREFIX) }
-                ?.let(::dispatchPictureInPictureAction)
-            return
-        }
         handleIntent(intent, coldStart = false)
     }
 
@@ -134,7 +127,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isFinishing || isInPictureInPictureMode) return
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         pictureInPictureVideoSource?.let {
-            params.setActions(videoPictureInPictureActions(pictureInPictureVideoPlaying))
+            params.setActions(videoPictureInPictureActions(it, pictureInPictureVideoPlaying))
         }
         enterPictureInPictureMode(params.build())
     }
@@ -154,75 +147,51 @@ class MainActivity : ComponentActivity() {
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(eligible)
         params.setActions(
-            if (eligible && videoSource != null) videoPictureInPictureActions(videoPlaying) else emptyList(),
+            if (eligible && videoSource != null) videoPictureInPictureActions(videoSource, videoPlaying) else emptyList(),
         )
         setPictureInPictureParams(params.build())
     }
 
-    private fun videoPictureInPictureActions(playing: Boolean): List<RemoteAction> = listOf(
+    private fun videoPictureInPictureActions(
+        source: VideoMiniSource,
+        playing: Boolean,
+    ): List<RemoteAction> = listOf(
         videoPictureInPictureAction(
-            BrowserPipAction.SEEK_BACK,
-            L.t("Back 10 seconds", "الرجوع 10 ثوانٍ"),
-            R.drawable.ic_replay_10,
+            source,
+            BrowserPipAction.PREVIOUS,
+            L.t("Previous", "السابق"),
+            R.drawable.ic_skip_previous,
         ),
         videoPictureInPictureAction(
+            source,
             BrowserPipAction.TOGGLE,
             if (playing) L.t("Pause video", "إيقاف الفيديو") else L.t("Play video", "تشغيل الفيديو"),
             if (playing) R.drawable.ic_pause else R.drawable.ic_play,
         ),
         videoPictureInPictureAction(
-            BrowserPipAction.SEEK_FORWARD,
-            L.t("Forward 10 seconds", "التقديم 10 ثوانٍ"),
-            R.drawable.ic_forward_10,
-        ),
-        videoPictureInPictureAction(
-            BrowserPipAction.STOP,
-            L.t("Stop video", "إيقاف الفيديو"),
-            R.drawable.ic_stop,
+            source,
+            BrowserPipAction.NEXT,
+            L.t("Next", "التالي"),
+            R.drawable.ic_skip_next,
         ),
     )
 
     private fun videoPictureInPictureAction(
+        source: VideoMiniSource,
         action: BrowserPipAction,
         label: String,
         iconResource: Int,
     ): RemoteAction {
-        val intent = Intent(this, MainActivity::class.java)
+        val intent = Intent(this, VideoPipActionReceiver::class.java)
             .setAction("$ACTION_VIDEO_PIP_PREFIX${action.name}")
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val pendingIntent = PendingIntent.getActivity(
+            .putExtra(VideoPipActionReceiver.EXTRA_SOURCE, source.name)
+        val pendingIntent = PendingIntent.getBroadcast(
             this,
-            action.ordinal + 100,
+            source.ordinal * 100 + action.ordinal + 100,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return RemoteAction(Icon.createWithResource(this, iconResource), label, label, pendingIntent)
-    }
-
-    private fun dispatchPictureInPictureAction(action: BrowserPipAction) {
-        when (pictureInPictureVideoSource) {
-            VideoMiniSource.BROWSER -> BrowserPipActionBridge.dispatch(action)
-            VideoMiniSource.PLAYER -> dispatchPlayerAction(PlayerHolder.peek(), action)
-            VideoMiniSource.SEARCH_PREVIEW -> dispatchPlayerAction(vm.feedPreviewPlayer, action)
-            null -> Unit
-        }
-    }
-
-    private fun dispatchPlayerAction(player: androidx.media3.common.Player?, action: BrowserPipAction) {
-        player ?: return
-        when (action) {
-            BrowserPipAction.TOGGLE -> player.playWhenReady = !player.playWhenReady
-            BrowserPipAction.SEEK_BACK -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-            BrowserPipAction.SEEK_FORWARD -> {
-                val target = player.currentPosition + 10_000L
-                player.seekTo(if (player.duration > 0) target.coerceAtMost(player.duration) else target)
-            }
-            BrowserPipAction.STOP -> when (pictureInPictureVideoSource) {
-                VideoMiniSource.PLAYER -> vm.stopPlayback()
-                VideoMiniSource.SEARCH_PREVIEW -> vm.stopFeedPreview()
-                else -> Unit
-            }
-        }
     }
 
     override fun onPictureInPictureModeChanged(
@@ -232,6 +201,9 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
+            BrowserPipActionBridge.onPictureInPictureEntered(pictureInPictureVideoPlaying)
+        }
     }
 
     override fun onStart() {
@@ -243,14 +215,16 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         vm.appInForeground = false
         if (isFinishing && wasInPictureInPicture) {
-            dispatchPictureInPictureAction(BrowserPipAction.STOP)
+            pictureInPictureVideoSource?.let {
+                PipVideoActionBridge.dispatch(applicationContext, it, BrowserPipAction.STOP)
+            }
         }
         VaultStore.lock(applicationContext)      // the vault locks when the app goes to the background
         super.onStop()
     }
 
     private companion object {
-        const val ACTION_VIDEO_PIP_PREFIX = "com.example.ytsaver.action.BROWSER_PIP_"
+        const val ACTION_VIDEO_PIP_PREFIX = "com.example.ytsaver.action.VIDEO_PIP_"
     }
 
     /** Tapping the "download complete" notification opens the History tab (and the file details for groups). */
@@ -412,6 +386,9 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     )
     val pictureInPictureVideoSource = miniVideoSource ?: activeVideoSource
     SideEffect {
+        PipVideoActionBridge.setPreviewPlayer(
+            if (pictureInPictureVideoSource == VideoMiniSource.SEARCH_PREVIEW) vm.feedPreviewPlayer else null,
+        )
         (ctx as? MainActivity)?.setPictureInPictureEligible(
             eligible = pictureInPictureVideoSource != null,
             videoSource = pictureInPictureVideoSource,
@@ -643,6 +620,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                     vm.closeBrowser()
                 },
                 miniMode = browserMiniPlayer || isPictureInPicture,
+                systemPictureInPicture = isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
                     goHomeWithBrowserState(active)
