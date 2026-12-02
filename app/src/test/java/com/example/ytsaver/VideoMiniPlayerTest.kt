@@ -53,6 +53,21 @@ class VideoMiniPlayerTest {
     }
 
     @Test
+    fun nativeBrowserHandoffPreservesPiPTransitionButNotAnExplicitPause() {
+        assertTrue(shouldHandoffBrowserVideo(videoPlaying = false, miniMode = true, userPaused = false))
+        assertTrue(shouldHandoffBrowserVideo(videoPlaying = true, miniMode = false, userPaused = false))
+        assertFalse(shouldHandoffBrowserVideo(videoPlaying = false, miniMode = false, userPaused = false))
+        assertFalse(shouldHandoffBrowserVideo(videoPlaying = false, miniMode = true, userPaused = true))
+    }
+
+    @Test
+    fun removingTheTaskStopsVideoButKeepsPlayingAudioInBackground() {
+        assertTrue(shouldStopPlaybackOnTaskRemoved(isPlaying = true, currentItemIsVideo = true))
+        assertFalse(shouldStopPlaybackOnTaskRemoved(isPlaying = true, currentItemIsVideo = false))
+        assertTrue(shouldStopPlaybackOnTaskRemoved(isPlaying = false, currentItemIsVideo = false))
+    }
+
+    @Test
     fun activeVideoPlaybackIsDetectedFromTheLivePlayerState() {
         assertTrue(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = true, videoTrackEnabled = true))
         assertFalse(isVideoMiniPlayerActive(currentItemIsVideo = true, playerIsPlaying = false, videoTrackEnabled = true))
