@@ -102,8 +102,22 @@ private const val RESTORE_VIDEO_MODE_JS = """(function(){
     if(s)s.remove();
     document.querySelectorAll('video[data-vv-mini]').forEach(function(v){delete v.dataset.vvMini;});
 })()"""
+private const val ACTIVE_BROWSER_VIDEO_JS = """(function(){
+    var videos=Array.from(document.querySelectorAll('video'));
+    var active=videos.find(function(v){return !v.paused&&!v.ended;});
+    if(active){videos.forEach(function(v){delete v.dataset.vvMini;});active.dataset.vvMini='1';return true;}
+    return false;
+})()"""
 private const val PAUSE_BROWSER_MEDIA_JS = """(function(){
-    document.querySelectorAll('video,audio').forEach(function(media){media.pause();});
+    document.querySelectorAll('video,audio').forEach(function(media){
+        try{media.pause();media.removeAttribute('src');media.querySelectorAll('source').forEach(function(source){source.remove();});media.load();}catch(e){}
+    });
+    document.querySelectorAll('iframe').forEach(function(frame){
+        try{frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'stopVideo',args:''}),'*');}catch(e){}
+        try{frame.contentWindow.postMessage(JSON.stringify({method:'pause'}),'*');}catch(e){}
+        frame.src='about:blank';
+    });
+    window.stop();
 })()"""
 
 internal enum class BrowserPipAction { TOGGLE, SEEK_BACK, SEEK_FORWARD, STOP }
@@ -599,6 +613,7 @@ fun BrowserScreen(
     var miniControlsVisible by remember { mutableStateOf(false) }
     var miniControlsLocked by remember { mutableStateOf(false) }
     var miniDragOffset by remember { mutableStateOf(IntOffset.Zero) }
+    var browserClosing by remember { mutableStateOf(false) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val miniModeNow by rememberUpdatedState(miniMode)
     val onCloseNow by rememberUpdatedState(onClose)
@@ -806,9 +821,7 @@ fun BrowserScreen(
 
     LaunchedEffect(web) {
         while (isActive) {
-            web.evaluateJavascript(
-                "(function(){var videos=Array.from(document.querySelectorAll('video'));var active=videos.find(function(v){return !v.paused&&!v.ended;});if(active){videos.forEach(function(v){delete v.dataset.vvMini;});active.dataset.vvMini='1';return true;}return false;})()",
-            ) { result ->
+            web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
                 videoPlaying = result == "true"
                 web.keepScreenOn = videoPlaying
                 reportVideoPlaying(videoPlaying)
@@ -825,18 +838,24 @@ fun BrowserScreen(
     }
 
     fun stopBrowserPlayback() {
-        var closed = false
+        if (browserClosing) return
+        browserClosing = true
+        var closeFinished = false
         fun finishClose() {
-            if (closed) return
-            closed = true
+            if (closeFinished) return
+            closeFinished = true
             web.keepScreenOn = false
+            web.stopLoading()
+            web.loadUrl("about:blank")
             web.onPause()
             videoPlaying = false
             reportVideoPlaying(false)
             onCloseNow()
         }
-        web.postDelayed({ finishClose() }, 300)
-        web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS) { finishClose() }
+        web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS) {
+            web.postDelayed({ finishClose() }, 100)
+        }
+        web.postDelayed({ finishClose() }, 500)
     }
 
     val pipActionHandler = remember(web) {
@@ -846,7 +865,7 @@ fun BrowserScreen(
             } else {
                 val script = when (action) {
                     BrowserPipAction.TOGGLE ->
-                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v){if(v.paused){v.play().catch(function(){});}else{v.pause();}}})()"
+                        "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v){if(v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}}})()"
                     BrowserPipAction.SEEK_BACK ->
                         "(function(){var a=Array.from(document.querySelectorAll('video'));var v=a.find(function(x){return x.dataset.vvMini;})||a.find(function(x){return !x.paused&&!x.ended;})||a.find(function(x){return !x.ended&&x.readyState>0;});if(v)v.currentTime=Math.max(0,v.currentTime-10);})()"
                     BrowserPipAction.SEEK_FORWARD ->
@@ -950,7 +969,7 @@ fun BrowserScreen(
             web.keepScreenOn = false
             CookieManager.getInstance().flush()     // keeps the logins for next time
             web.stopLoading()
-            web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS, null)
+            web.loadUrl("about:blank")
             web.onPause()
             (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
@@ -970,44 +989,19 @@ fun BrowserScreen(
         modifier
             .then(if (miniMode && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.offset { miniDragOffset } else Modifier)
             .then(
-                if (miniMode && !miniControlsLocked && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.dragMiniVideoWindow(
-                    onDrag = { x, y -> miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY) },
+                if (miniMode && (ctx as? android.app.Activity)?.isInPictureInPictureMode != true) Modifier.dragMiniVideoWindow(
+                    onDrag = { x, y ->
+                        if (!miniControlsLocked) {
+                            miniDragOffset = miniVideoOffsetAfterDrag(miniDragOffset, x, y, miniMinX, miniMinY)
+                        }
+                    },
                     onDismiss = ::stopBrowserPlayback,
                     dismissThreshold = miniDismissThreshold,
                 ) else Modifier,
             ),
     ) {
-        if (miniMode) {
-            AndroidView(
-                factory = {
-                    web.setOnTouchListener { _, event ->
-                        if (event.action == android.view.MotionEvent.ACTION_DOWN) miniControlsVisible = true
-                        false
-                    }
-                    web
-                },
-                modifier = Modifier.fillMaxSize().background(Color.Black),
-            )
-            val isPictureInPicture = (ctx as? android.app.Activity)?.isInPictureInPictureMode == true
-            if (miniControlsLocked && !isPictureInPicture) {
-                Box(Modifier.fillMaxSize().clickable(onClick = {}))
-            }
-            if (!isPictureInPicture && (miniControlsVisible || miniControlsLocked)) {
-                BrowserMiniVideoControls(
-                    title = pageTitle.ifBlank { hostOf(current) },
-                    playing = videoPlaying,
-                    locked = miniControlsLocked,
-                    onToggle = ::toggleBrowserPlayback,
-                    onSeekBack = { seekBrowserVideo(BrowserPipAction.SEEK_BACK) },
-                    onSeekForward = { seekBrowserVideo(BrowserPipAction.SEEK_FORWARD) },
-                    onToggleLock = { miniControlsLocked = !miniControlsLocked },
-                    onFullscreen = ::expandBrowserVideo,
-                    onDismiss = ::stopBrowserPlayback,
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                )
-            }
-        } else {
         Column(Modifier.fillMaxSize()) {
+            if (!miniMode) {
             // ---- top: close, address bar, refresh / stop ----
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -1017,7 +1011,12 @@ fun BrowserScreen(
                     Icon(Icons.Filled.Close, contentDescription = tr("Close browser", "إغلاق المتصفح"))
                 }
                 IconButton(onClick = {
-                    onHome(videoPlaying)
+                    web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
+                        videoPlaying = result == "true"
+                        web.keepScreenOn = videoPlaying
+                        reportVideoPlaying(videoPlaying)
+                        onHome(videoPlaying)
+                    }
                 }) {
                     Icon(Icons.Filled.Home, contentDescription = tr("Home", "الرئيسية"))
                 }
@@ -1074,14 +1073,27 @@ fun BrowserScreen(
                     TextButton(onClick = { findOpen = false; findText = ""; findCount = ""; web.clearMatches() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("✕") }
                 }
             }
+            }
 
             // ---- the page ----
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AndroidView(factory = { web }, modifier = Modifier.fillMaxSize())
-                loadError?.let { BrowserError(it) { loadError = null; web.reload() } }
+                AndroidView(
+                    factory = {
+                        web.setOnTouchListener { _, event ->
+                            if (event.action == android.view.MotionEvent.ACTION_DOWN) miniControlsVisible = true
+                            false
+                        }
+                        web
+                    },
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                )
+                if (!miniMode) {
+                    loadError?.let { BrowserError(it) { loadError = null; web.reload() } }
+                }
             }
 
             // ---- bottom: back, forward, Download, menu ----
+            if (!miniMode) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1170,8 +1182,31 @@ fun BrowserScreen(
                     }
                 }
             }
+            }
         }
 
+        if (miniMode) {
+            val isPictureInPicture = (ctx as? android.app.Activity)?.isInPictureInPictureMode == true
+            if (miniControlsLocked && !isPictureInPicture) {
+                Box(Modifier.fillMaxSize().clickable(onClick = {}))
+            }
+            if (!isPictureInPicture && (miniControlsVisible || miniControlsLocked)) {
+                BrowserMiniVideoControls(
+                    title = pageTitle.ifBlank { hostOf(current) },
+                    playing = videoPlaying,
+                    locked = miniControlsLocked,
+                    onToggle = ::toggleBrowserPlayback,
+                    onSeekBack = { seekBrowserVideo(BrowserPipAction.SEEK_BACK) },
+                    onSeekForward = { seekBrowserVideo(BrowserPipAction.SEEK_FORWARD) },
+                    onToggleLock = { miniControlsLocked = !miniControlsLocked },
+                    onFullscreen = ::expandBrowserVideo,
+                    onDismiss = ::stopBrowserPlayback,
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                )
+            }
+        }
+
+        if (!miniMode) {
         // a sign-in (or other "new window") page on top of the browser
         popup?.let { pv -> key(pv) { BrowserPopup(pv) { popup = null } } }
         // a video shown full screen
@@ -1184,7 +1219,7 @@ fun BrowserScreen(
                     callback?.onCustomViewHidden()
                 }
             }
-            }
+        }
         }
     }
 
@@ -1298,7 +1333,7 @@ private fun BrowserMiniVideoControls(
                 }
                 IconButton(onClick = onToggle) {
                     if (playing) {
-                        Text("Ⅱ", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Icon(painterResource(R.drawable.ic_pause), contentDescription = tr("Pause video", "إيقاف الفيديو مؤقتًا"), tint = Color.White)
                     } else {
                         Icon(Icons.Filled.PlayArrow, contentDescription = tr("Play video", "تشغيل الفيديو"), tint = Color.White)
                     }
