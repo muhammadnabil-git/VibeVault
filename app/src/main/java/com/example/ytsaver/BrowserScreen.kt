@@ -111,17 +111,13 @@ private const val PIP_GUARD_JS = """(function(){
     g=window.__vvPipGuard={on:true,userPause:false};
     try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});}catch(e){}
     try{Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}
+    try{Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});}catch(e){}
+    try{Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}
+    try{document.hasFocus=function(){return true;};}catch(e){}
     ['visibilitychange','webkitvisibilitychange','pagehide','freeze','blur'].forEach(function(t){
         document.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
         window.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
     });
-    document.addEventListener('pause',function(e){
-        var v=e.target;
-        if(!g.on||g.userPause||!v||v.tagName!=='VIDEO'||v.ended)return;
-        setTimeout(function(){
-            if(g.on&&!g.userPause&&v.paused&&!v.ended){var r=v.play();if(r&&r.catch)r.catch(function(){});}
-        },150);
-    },true);
 })()"""
 private const val RESTORE_VIDEO_MODE_JS = """(function(){
     if(window.__vvPipGuard)window.__vvPipGuard.on=false;
@@ -940,8 +936,12 @@ fun BrowserScreen(
     LaunchedEffect(current) {
         var handoffPrepared = false
         var nextAttemptAt = 0L
+        reportNativePipHandoff(null)      // a handoff made for the previous page must never play on this one
+        // a YouTube video page gets its internal-player stream ready straight away, so leaving the app can switch at once
+        val prefetch = FeedLoader.isYouTubeSource(current) &&
+            (current.contains("v=") || current.contains("/shorts/") || current.contains("youtu.be/"))
         while (isActive) {
-            if (!videoPlayingNow && !miniModeNow) {
+            if (!videoPlayingNow && !miniModeNow && !prefetch) {
                 if (handoffPrepared) reportNativePipHandoff(null)
                 handoffPrepared = false
                 nextAttemptAt = 0L
@@ -969,7 +969,7 @@ fun BrowserScreen(
                 }
                 val videoUrl = stream?.urls?.firstOrNull()
                 if (stream != null && stream.hasVideo && !videoUrl.isNullOrBlank() &&
-                    shouldHandoffBrowserVideo(videoPlayingNow, miniModeNow, browserVideoPausedByUser)
+                    (prefetch || shouldHandoffBrowserVideo(videoPlayingNow, miniModeNow, browserVideoPausedByUser))
                 ) {
                     stream.urls.forEach { PlayerHolder.registerHeaders(it, stream.headers) }
                     val safeTitle = pageTitle.ifBlank { hostOf(pageUrl) }.replace('/', ' ').trim().ifBlank { "Video" }
