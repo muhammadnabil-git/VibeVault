@@ -194,12 +194,27 @@ class MainActivity : ComponentActivity() {
         pictureInPictureEligible = eligible
         pictureInPictureVideoSource = videoSource
         pictureInPictureVideoPlaying = videoPlaying
+        updatePictureInPictureKeepScreenOn()
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(eligible)
         params.setActions(
             if (eligible && videoSource != null) videoPictureInPictureActions(videoSource, videoPlaying) else emptyList(),
         )
         setPictureInPictureParams(params.build())
+    }
+
+    private var pipKeepScreenOnSet = false
+
+    /** While a video plays in the PiP window the screen must stay on; once it is paused (or PiP closes) it may sleep again. */
+    internal fun updatePictureInPictureKeepScreenOn() {
+        val keep = isInPictureInPictureMode && pictureInPictureVideoPlaying
+        if (keep && !pipKeepScreenOnSet) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            pipKeepScreenOnSet = true
+        } else if (!keep && pipKeepScreenOnSet) {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            pipKeepScreenOnSet = false
+        }
     }
 
     /** Rebuilds the mini-window buttons from the real playback state so Play/Pause always shows the right shape. */
@@ -215,6 +230,7 @@ class MainActivity : ComponentActivity() {
             else -> pictureInPictureVideoPlaying
         }
         pictureInPictureVideoPlaying = isPlaying
+        updatePictureInPictureKeepScreenOn()
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(true)
         params.setActions(videoPictureInPictureActions(current, isPlaying))
@@ -271,6 +287,7 @@ class MainActivity : ComponentActivity() {
         val wasInPip = wasInPictureInPicture
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
+        updatePictureInPictureKeepScreenOn()
         if (isInPictureInPictureMode) {
             // some devices ignore buttons set before the window finishes moving: set them again as it settles
             refreshPictureInPictureActions()
@@ -771,13 +788,16 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             )
         }
 
-        val miniNativePlayer = when (miniVideoSource) {
+        // pressing Home on the Search tab: the preview video itself moves into the PiP window
+        val pipMiniSource = miniVideoSource
+            ?: if (isPictureInPicture && activeVideoSource == VideoMiniSource.SEARCH_PREVIEW) VideoMiniSource.SEARCH_PREVIEW else null
+        val miniNativePlayer = when (pipMiniSource) {
             VideoMiniSource.PLAYER -> PlayerHolder.peek()
             VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer
             else -> null
         }
         if (miniNativePlayer != null) {
-            val title = when (miniVideoSource) {
+            val title = when (pipMiniSource) {
                 VideoMiniSource.PLAYER -> {
                     val index = PlayerHolder.peek()?.currentMediaItemIndex ?: 0
                     queue.getOrNull(index)?.name?.let(::prettyName).orEmpty()
@@ -790,7 +810,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 player = miniNativePlayer,
                 title = title,
                 onOpen = {
-                    when (miniVideoSource) {
+                    when (pipMiniSource) {
                         VideoMiniSource.PLAYER -> {
                             miniVideoSource = null
                             vm.openPlayer()
@@ -803,7 +823,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                     }
                 },
                 onDismiss = {
-                    when (miniVideoSource) {
+                    when (pipMiniSource) {
                         VideoMiniSource.PLAYER -> vm.stopPlayback()
                         VideoMiniSource.SEARCH_PREVIEW -> vm.stopFeedPreview()
                         else -> Unit
