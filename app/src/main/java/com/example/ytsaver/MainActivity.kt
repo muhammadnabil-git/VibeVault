@@ -138,13 +138,9 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun updateBrowserNativePipHandoff(handoff: BrowserNativePipHandoff?) {
+        // the handoff is only taken when the user leaves the app: swapping players while the PiP window is open
+        // is what made the video stop and start again
         browserNativePipHandoff = handoff
-        if (handoff != null &&
-            isInPictureInPictureMode &&
-            pictureInPictureVideoSource == VideoMiniSource.BROWSER
-        ) {
-            tryHandoffBrowserVideoToNativePlayer()
-        }
     }
 
     internal fun updateBrowserNativePipPosition(positionMs: Long) {

@@ -104,7 +104,27 @@ private const val MINI_VIDEO_MODE_JS = """(function(){
     if(!s){s=document.createElement('style');s.id='__vv_mini_video_style';document.head.appendChild(s);}
     s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}.html5-video-player{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;background:#000!important;z-index:2147483647!important}.html5-video-player *,video[data-vv-mini="1"]{visibility:visible!important}.html5-video-player video{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:contain!important}.html5-video-player iframe,iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
 })()"""
+/** In the PiP window the page must not pause itself (hidden-page / lost-focus handlers); only a tap on our buttons may pause. */
+private const val PIP_GUARD_JS = """(function(){
+    var g=window.__vvPipGuard;
+    if(g){g.on=true;return;}
+    g=window.__vvPipGuard={on:true,userPause:false};
+    try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});}catch(e){}
+    try{Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}
+    ['visibilitychange','webkitvisibilitychange','pagehide','freeze','blur'].forEach(function(t){
+        document.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
+        window.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
+    });
+    document.addEventListener('pause',function(e){
+        var v=e.target;
+        if(!g.on||g.userPause||!v||v.tagName!=='VIDEO'||v.ended)return;
+        setTimeout(function(){
+            if(g.on&&!g.userPause&&v.paused&&!v.ended){var r=v.play();if(r&&r.catch)r.catch(function(){});}
+        },150);
+    },true);
+})()"""
 private const val RESTORE_VIDEO_MODE_JS = """(function(){
+    if(window.__vvPipGuard)window.__vvPipGuard.on=false;
     var s=document.getElementById('__vv_mini_video_style');
     if(s)s.remove();
     document.querySelectorAll('video[data-vv-mini]').forEach(function(v){delete v.dataset.vvMini;});
@@ -1023,7 +1043,7 @@ fun BrowserScreen(
                     BrowserPipAction.TOGGLE -> {
                         val shouldPlay = !videoPlayingNow
                         browserVideoPausedByUser = !shouldPlay
-                        "(function(){var p=document.querySelector('.html5-video-player');try{if(p&&typeof p.getPlayerState==='function'){if(p.getPlayerState()===1)p.pauseVideo();else p.playVideo();return true;}}catch(e){}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v){if(v.paused){var r=v.play();if(r&&r.catch)r.catch(function(){});}else v.pause();return true;}var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${if (shouldPlay) "playVideo" else "pauseVideo"}',args:''}),'*');return true;}return false;})()"
+                        "(function(){if(window.__vvPipGuard)window.__vvPipGuard.userPause=${!shouldPlay};var p=document.querySelector('.html5-video-player');try{if(p&&typeof p.getPlayerState==='function'){if(p.getPlayerState()===1)p.pauseVideo();else p.playVideo();return true;}}catch(e){}var v=document.querySelector('video[data-vv-mini]')||document.querySelector('video');if(v){if(v.paused){var r=v.play();if(r&&r.catch)r.catch(function(){});}else v.pause();return true;}var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'${if (shouldPlay) "playVideo" else "pauseVideo"}',args:''}),'*');return true;}return false;})()"
                     }
                     BrowserPipAction.PREVIOUS ->
                         "(function(){var b=document.querySelector('.ytp-prev-button:not([disabled]),[aria-label*=Previous]:not([disabled]),[title*=Previous]:not([disabled])');if(b){b.click();return true;}var p=document.querySelector('.html5-video-player');try{if(p&&typeof p.previousVideo==='function'){p.previousVideo();return true;}}catch(e){}var f=document.querySelector('iframe[src*=\"youtube.com/embed\"],iframe[src*=\"youtube-nocookie.com/embed\"]');if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'previousVideo',args:''}),'*');return true;}return false;})()"
@@ -1063,6 +1083,7 @@ fun BrowserScreen(
         }, {
             handedOffToNative = true
             web.keepScreenOn = false
+            web.evaluateJavascript("if(window.__vvPipGuard)window.__vvPipGuard.userPause=true;", null)
             web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS, null)
         })
         onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
@@ -1100,6 +1121,7 @@ fun BrowserScreen(
             web.onResume()
             web.resumeTimers()
             web.requestLayout()
+            web.evaluateJavascript(PIP_GUARD_JS, null)
             web.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
             if (wasPlayingBeforeMiniTransition && !browserVideoPausedByUser && !handedOffToNative) {
                 // the page may pause the video while the window changes size: keep resuming it during the transition
