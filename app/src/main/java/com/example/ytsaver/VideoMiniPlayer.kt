@@ -3,6 +3,7 @@ package com.example.ytsaver
 import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.ImageButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -46,11 +47,28 @@ import kotlin.math.sqrt
 internal fun createTextureVideoPlayerView(context: Context): PlayerView =
     LayoutInflater.from(context).inflate(R.layout.preview_player_view, null, false) as PlayerView
 
+private data class ReplayButtonListenerBinding(val player: Player, val listener: Player.Listener)
+
 enum class VideoMiniSource {
     PLAYER,
     SEARCH_PREVIEW,
     BROWSER,
 }
+
+internal enum class PipPrimaryAction {
+    PLAY,
+    PAUSE,
+    REPLAY,
+}
+
+internal fun pipPrimaryAction(isPlaying: Boolean, isEnded: Boolean): PipPrimaryAction = when {
+    isEnded -> PipPrimaryAction.REPLAY
+    isPlaying -> PipPrimaryAction.PAUSE
+    else -> PipPrimaryAction.PLAY
+}
+
+internal fun shouldAutoEnterVideoPip(source: VideoMiniSource?): Boolean =
+    source != null && source != VideoMiniSource.BROWSER
 
 data class BrowserNativePipHandoff(
     val item: HistoryItem,
@@ -77,7 +95,14 @@ internal object PipVideoActionBridge {
         } ?: return
         when (action) {
             BrowserPipAction.PREVIOUS -> player.seekToPreviousMediaItem()
-            BrowserPipAction.TOGGLE -> player.playWhenReady = !player.playWhenReady
+            BrowserPipAction.TOGGLE -> {
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekToDefaultPosition()
+                    player.play()
+                } else {
+                    player.playWhenReady = !player.playWhenReady
+                }
+            }
             BrowserPipAction.NEXT -> player.seekToNextMediaItem()
             BrowserPipAction.SEEK_BACK -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
             BrowserPipAction.SEEK_FORWARD -> {
@@ -290,14 +315,16 @@ fun MiniVideoWindow(
                     createTextureVideoPlayerView(context).apply {
                         this.player = player
                         useController = !touchLocked || pictureInPicture
-                        controllerShowTimeoutMs = 2500
+                        controllerShowTimeoutMs = if (pictureInPicture) 5000 else 2500
                         controllerHideOnTouch = true
                         controllerAutoShow = false
                         setControllerVisibilityListener(
                             PlayerView.ControllerVisibilityListener { visibility ->
                                 controlsVisible = visibility == View.VISIBLE && !pictureInPicture
+                                showReplayButtonIfEnded(this, visibility, pictureInPicture)
                             },
                         )
+                        bindReplayButtonListener(this, player, pictureInPicture)
                         hideController()
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
@@ -305,8 +332,26 @@ fun MiniVideoWindow(
                 update = {
                     it.player = player
                     it.useController = !touchLocked || pictureInPicture
+                    it.controllerShowTimeoutMs = if (pictureInPicture) 5000 else 2500
+                    it.setControllerVisibilityListener(
+                        PlayerView.ControllerVisibilityListener { visibility ->
+                            controlsVisible = visibility == View.VISIBLE && !pictureInPicture
+                            showReplayButtonIfEnded(it, visibility, pictureInPicture)
+                        },
+                    )
+                    bindReplayButtonListener(it, player, pictureInPicture)
+                    it.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play)?.setOnClickListener {
+                        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                        player.play()
+                    }
                 },
-                onRelease = { it.player = null },
+                onRelease = {
+                    (it.getTag(R.id.pip_replay_button_listener) as? ReplayButtonListenerBinding)?.let { binding ->
+                        binding.player.removeListener(binding.listener)
+                    }
+                    it.setTag(R.id.pip_replay_button_listener, null)
+                    it.player = null
+                },
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(if (pictureInPicture) 0.dp else 16.dp)),
             )
             if (!pictureInPicture && touchLocked) {
@@ -344,7 +389,31 @@ fun MiniVideoWindow(
                         Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = androidx.compose.ui.graphics.Color.White)
                     }
                 }
+
             }
         }
     }
+}
+
+private fun showReplayButtonIfEnded(playerView: PlayerView, visibility: Int, pictureInPicture: Boolean) {
+    if (!pictureInPicture || visibility != View.VISIBLE || playerView.player?.playbackState != Player.STATE_ENDED) return
+    playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play)?.apply {
+        setImageResource(R.drawable.ic_replay)
+        contentDescription = L.t("Replay video", "إعادة تشغيل الفيديو")
+    }
+}
+
+private fun bindReplayButtonListener(playerView: PlayerView, player: Player, pictureInPicture: Boolean) {
+    val oldBinding = playerView.getTag(R.id.pip_replay_button_listener) as? ReplayButtonListenerBinding
+    if (oldBinding?.player !== player) {
+        oldBinding?.player?.removeListener(oldBinding.listener)
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                showReplayButtonIfEnded(playerView, View.VISIBLE, pictureInPicture)
+            }
+        }
+        player.addListener(listener)
+        playerView.setTag(R.id.pip_replay_button_listener, ReplayButtonListenerBinding(player, listener))
+    }
+    showReplayButtonIfEnded(playerView, View.VISIBLE, pictureInPicture)
 }

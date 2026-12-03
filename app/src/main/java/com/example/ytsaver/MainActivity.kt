@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private var completeBrowserPipHandoff: (() -> Unit)? = null
     private var browserRestoreAfterPip: String? = null
     private var restoreBrowserFromPip: ((String) -> Unit)? = null
+    private var pendingBrowserPipEntry = false
 
     internal fun setRestoreBrowserFromPip(callback: ((String) -> Unit)?) {
         restoreBrowserFromPip = callback
@@ -143,10 +144,22 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
         if (isFinishing || isInPictureInPictureMode) return
         holdPlaybackForPictureInPicture()
-        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER && !tryHandoffBrowserVideoToNativePlayer()) {
-            BrowserPipActionBridge.softPauseBrowserForPip()
+        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
+            if (!tryHandoffBrowserVideoToNativePlayer()) {
+                pendingBrowserPipEntry = true
+                BrowserPipActionBridge.softPauseBrowserForPip()
+                return
+            }
+            pendingBrowserPipEntry = false
+            enterPictureInPictureForCurrentVideo()
+            return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+        enterPictureInPictureForCurrentVideo()
+    }
+
+    private fun enterPictureInPictureForCurrentVideo() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isInPictureInPictureMode) return
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         pictureInPictureVideoSource?.let {
             params.setActions(videoPictureInPictureActions(it, pictureInPictureVideoPlaying))
@@ -157,11 +170,13 @@ class MainActivity : ComponentActivity() {
     internal fun updateBrowserNativePipHandoff(handoff: BrowserNativePipHandoff?) {
         browserNativePipHandoff = handoff
         // the page cannot be trusted to keep playing in the PiP window: move to the internal player as soon as it is ready
-        if (handoff != null &&
-            isInPictureInPictureMode &&
-            pictureInPictureVideoSource == VideoMiniSource.BROWSER
-        ) {
-            tryHandoffBrowserVideoToNativePlayer()
+        if (handoff != null) {
+            if (pendingBrowserPipEntry && tryHandoffBrowserVideoToNativePlayer()) {
+                pendingBrowserPipEntry = false
+                enterPictureInPictureForCurrentVideo()
+            } else if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
+                tryHandoffBrowserVideoToNativePlayer()
+            }
         }
     }
 
@@ -215,7 +230,9 @@ class MainActivity : ComponentActivity() {
         pictureInPictureVideoPlaying = videoPlaying
         updatePictureInPictureKeepScreenOn()
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(eligible)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            params.setAutoEnterEnabled(eligible && shouldAutoEnterVideoPip(videoSource))
+        }
         params.setActions(
             if (eligible && videoSource != null) videoPictureInPictureActions(videoSource, videoPlaying) else emptyList(),
         )
@@ -260,7 +277,9 @@ class MainActivity : ComponentActivity() {
         pictureInPictureVideoPlaying = isPlaying
         updatePictureInPictureKeepScreenOn()
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            params.setAutoEnterEnabled(shouldAutoEnterVideoPip(current))
+        }
         params.setActions(videoPictureInPictureActions(current, isPlaying))
         runCatching { setPictureInPictureParams(params.build()) }
     }
@@ -268,26 +287,44 @@ class MainActivity : ComponentActivity() {
     private fun videoPictureInPictureActions(
         source: VideoMiniSource,
         playing: Boolean,
-    ): List<RemoteAction> = listOf(
-        videoPictureInPictureAction(
-            source,
-            BrowserPipAction.PREVIOUS,
-            L.t("Previous", "السابق"),
-            R.drawable.ic_skip_previous,
-        ),
-        videoPictureInPictureAction(
-            source,
-            BrowserPipAction.TOGGLE,
-            if (playing) L.t("Pause video", "إيقاف الفيديو") else L.t("Play video", "تشغيل الفيديو"),
-            if (playing) R.drawable.ic_pause else R.drawable.ic_play,
-        ),
-        videoPictureInPictureAction(
-            source,
-            BrowserPipAction.NEXT,
-            L.t("Next", "التالي"),
-            R.drawable.ic_skip_next,
-        ),
-    )
+    ): List<RemoteAction> {
+        val player = when (source) {
+            VideoMiniSource.PLAYER -> PlayerHolder.peek()
+            VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer
+            VideoMiniSource.BROWSER -> null
+        }
+        val primaryAction = pipPrimaryAction(playing, player?.playbackState == Player.STATE_ENDED)
+        val primaryLabel = when (primaryAction) {
+            PipPrimaryAction.PLAY -> L.t("Play video", "تشغيل الفيديو")
+            PipPrimaryAction.PAUSE -> L.t("Pause video", "إيقاف الفيديو")
+            PipPrimaryAction.REPLAY -> L.t("Replay video", "إعادة تشغيل الفيديو")
+        }
+        val primaryIcon = when (primaryAction) {
+            PipPrimaryAction.PLAY -> R.drawable.ic_play
+            PipPrimaryAction.PAUSE -> R.drawable.ic_pause
+            PipPrimaryAction.REPLAY -> R.drawable.ic_replay
+        }
+        return listOf(
+            videoPictureInPictureAction(
+                source,
+                BrowserPipAction.PREVIOUS,
+                L.t("Previous", "السابق"),
+                R.drawable.ic_skip_previous,
+            ),
+            videoPictureInPictureAction(
+                source,
+                BrowserPipAction.TOGGLE,
+                primaryLabel,
+                primaryIcon,
+            ),
+            videoPictureInPictureAction(
+                source,
+                BrowserPipAction.NEXT,
+                L.t("Next", "التالي"),
+                R.drawable.ic_skip_next,
+            ),
+        )
+    }
 
     private fun videoPictureInPictureAction(
         source: VideoMiniSource,
@@ -359,6 +396,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.appInForeground = true
+        pendingBrowserPipEntry = false
         LiveWallpaper.refreshIfDue(applicationContext)      // a new live picture when it is due
     }
 
@@ -557,6 +595,12 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                     return
                 }
                 activity?.refreshPictureInPictureActions(source, playWhenReady && player.playbackState != Player.STATE_ENDED)
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                activity?.refreshPictureInPictureActions(
+                    source,
+                    player.playWhenReady && playbackState != Player.STATE_ENDED,
+                )
             }
         }
         val main = currentPlayer?.let { listenerFor(VideoMiniSource.PLAYER, it) }
