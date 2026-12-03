@@ -1081,9 +1081,23 @@ fun BrowserScreen(
             web.keepScreenOn = videoPlayingNow
         }
         if (systemPictureInPicture) {
+            // a fullscreen video would be torn down when the browser switches to mini mode, which stops it:
+            // leave fullscreen properly first so the page keeps its player
+            if (customView != null) chromeClient.onHideCustomView()
             web.onResume()
+            web.resumeTimers()
             web.requestLayout()
             web.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
+            if (wasPlayingBeforeMiniTransition && !browserVideoPausedByUser) {
+                // the page may pause the video while the window changes size: keep resuming it during the transition
+                for (wait in longArrayOf(250L, 600L, 1000L)) {
+                    delay(wait)
+                    if (browserVideoPausedByUser) break
+                    web.onResume()
+                    web.resumeTimers()
+                    web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                }
+            }
             return@LaunchedEffect
         }
         delay(100)
