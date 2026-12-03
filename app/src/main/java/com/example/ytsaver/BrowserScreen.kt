@@ -167,16 +167,24 @@ internal fun interface BrowserPipActionHandler {
 internal object BrowserPipActionBridge {
     @Volatile private var handler: BrowserPipActionHandler? = null
     @Volatile private var pipEntered: ((Boolean) -> Unit)? = null
+    @Volatile private var silence: (() -> Unit)? = null
 
-    fun register(actionHandler: BrowserPipActionHandler, onPipEntered: (Boolean) -> Unit) {
+    fun register(actionHandler: BrowserPipActionHandler, onPipEntered: (Boolean) -> Unit, onSilence: (() -> Unit)? = null) {
         handler = actionHandler
         pipEntered = onPipEntered
+        silence = onSilence
+    }
+
+    /** The video now plays in the internal player: the page must stop its own copy, or the two fight over audio focus. */
+    fun silenceBrowserMedia() {
+        silence?.invoke()
     }
 
     fun unregister(actionHandler: BrowserPipActionHandler) {
         if (handler === actionHandler) {
             handler = null
             pipEntered = null
+            silence = null
         }
     }
 
@@ -669,6 +677,7 @@ fun BrowserScreen(
     var miniTransitionGraceUntil by remember { mutableLongStateOf(0L) }
     var browserVideoPositionMs by remember { mutableLongStateOf(0L) }
     var browserClosing by remember { mutableStateOf(false) }
+    var handedOffToNative by remember { mutableStateOf(false) }
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val reportNativePipHandoff by rememberUpdatedState(onNativePipHandoffPrepared)
     val reportBrowserVideoPosition by rememberUpdatedState(onBrowserVideoPositionChanged)
@@ -1042,16 +1051,20 @@ fun BrowserScreen(
         }
     }
     DisposableEffect(pipActionHandler, web) {
-        BrowserPipActionBridge.register(pipActionHandler) { wasPlaying ->
+        BrowserPipActionBridge.register(pipActionHandler, { wasPlaying ->
             web.onResume()
             web.resumeTimers()
             web.requestLayout()
-            if (wasPlaying) {
+            if (wasPlaying && !handedOffToNative) {
                 web.postDelayed({
                     web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
                 }, 250)
             }
-        }
+        }, {
+            handedOffToNative = true
+            web.keepScreenOn = false
+            web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS, null)
+        })
         onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
     }
 
@@ -1088,11 +1101,11 @@ fun BrowserScreen(
             web.resumeTimers()
             web.requestLayout()
             web.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
-            if (wasPlayingBeforeMiniTransition && !browserVideoPausedByUser) {
+            if (wasPlayingBeforeMiniTransition && !browserVideoPausedByUser && !handedOffToNative) {
                 // the page may pause the video while the window changes size: keep resuming it during the transition
                 for (wait in longArrayOf(250L, 600L, 1000L)) {
                     delay(wait)
-                    if (browserVideoPausedByUser) break
+                    if (browserVideoPausedByUser || handedOffToNative) break
                     web.onResume()
                     web.resumeTimers()
                     web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)

@@ -153,9 +153,18 @@ class MainActivity : ComponentActivity() {
 
     internal fun tryHandoffBrowserVideoToNativePlayer(): Boolean {
         val handoff = browserNativePipHandoff ?: return false
+        // stop the page's own copy first: a playing page keeps grabbing audio focus and pauses the internal player
+        BrowserPipActionBridge.silenceBrowserMedia()
         handoff.item.streamUrls.forEach { PlayerHolder.registerHeaders(it, handoff.headers) }
         PlayerHolder.playNow(applicationContext, listOf(handoff.item))
         PlayerHolder.peek()?.seekTo(handoff.positionMs)
+        // the page may still release audio focus a moment later: make sure the internal player keeps playing
+        val handler = android.os.Handler(mainLooper)
+        for (wait in longArrayOf(300L, 900L, 1800L)) {
+            handler.postDelayed({
+                PlayerHolder.peek()?.let { if (!it.playWhenReady) it.playWhenReady = true }
+            }, wait)
+        }
         browserNativePipHandoff = null
         setPictureInPictureEligible(
             eligible = true,
@@ -193,8 +202,10 @@ class MainActivity : ComponentActivity() {
     /** Rebuilds the mini-window buttons from the real playback state so Play/Pause always shows the right shape. */
     internal fun refreshPictureInPictureActions(source: VideoMiniSource? = null, playing: Boolean? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val current = pictureInPictureVideoSource ?: return
-        if (!pictureInPictureEligible) return
+        val current = pictureInPictureVideoSource
+            ?: (if (isInPictureInPictureMode && PlayerHolder.peek() != null) VideoMiniSource.PLAYER else null)
+            ?: return
+        if (!pictureInPictureEligible && !isInPictureInPictureMode) return
         if (source != null && source != current) return
         val isPlaying = playing ?: when (current) {
             VideoMiniSource.PLAYER -> PlayerHolder.peek()?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true
@@ -257,7 +268,15 @@ class MainActivity : ComponentActivity() {
         val wasInPip = wasInPictureInPicture
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
-        if (isInPictureInPictureMode) refreshPictureInPictureActions()
+        if (isInPictureInPictureMode) {
+            // some devices ignore buttons set before the window finishes moving: set them again as it settles
+            refreshPictureInPictureActions()
+            for (wait in longArrayOf(250L, 800L, 1800L)) {
+                android.os.Handler(mainLooper).postDelayed({
+                    if (this.isInPictureInPictureMode) refreshPictureInPictureActions()
+                }, wait)
+            }
+        }
         if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
             BrowserPipActionBridge.onPictureInPictureEntered(pictureInPictureVideoPlaying)
         }
