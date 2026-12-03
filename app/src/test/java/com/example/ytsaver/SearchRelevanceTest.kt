@@ -52,4 +52,14 @@ class SearchRelevanceTest {
 
         assertEquals(listOf(result), filterRelevantSearchResults("اصالة", listOf(result)))
     }
+
+    @Test
+    fun youtubeSearchOverridesConfiguredSitesButAllKeepsThem() {
+        val youtube = SiteSpec("YouTube", "ytsearch", null, false)
+        val soundCloud = SiteSpec("SoundCloud", "scsearch", null, true)
+        val configured = listOf(soundCloud)
+
+        assertEquals(listOf(youtube), searchSitesForMode(true, configured, youtube))
+        assertEquals(listOf(soundCloud), searchSitesForMode(false, configured, youtube))
+    }
 }

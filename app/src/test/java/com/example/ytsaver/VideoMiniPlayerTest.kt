@@ -135,6 +135,12 @@ class VideoMiniPlayerTest {
     }
 
     @Test
+    fun backFirstReturnsToHomeThenEntersSystemPictureInPicture() {
+        assertEquals(VideoBackAction.GO_HOME, videoBackAction(isHomeRoot = false))
+        assertEquals(VideoBackAction.ENTER_PIP, videoBackAction(isHomeRoot = true))
+    }
+
+    @Test
     fun endedVideoShowsReplayInsteadOfPlayPause() {
         assertEquals(PipPrimaryAction.REPLAY, pipPrimaryAction(isPlaying = false, isEnded = true))
         assertEquals(PipPrimaryAction.PAUSE, pipPrimaryAction(isPlaying = true, isEnded = false))

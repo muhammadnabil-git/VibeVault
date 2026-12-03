@@ -14,6 +14,7 @@ import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
@@ -64,6 +65,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 
+private const val FEED_SEARCH_MODE_PREF = "feed_search_mode"
+
 /** First tab (Search): search by video name or link, plus shortcuts that open video apps in the in-app browser. */
 @Composable
 fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
@@ -76,6 +79,17 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
     val resultKeys = remember(shown) { shown.map { it.url }.toSet() }
     val listState = rememberLazyListState()
     val backToHome by rememberUpdatedState(onBackToHome)
+    var onlyYouTubeSearch by rememberSaveable {
+        mutableStateOf(Prefs.str(ctx, FEED_SEARCH_MODE_PREF) == "youtube")
+    }
+
+    fun searchFeed() = vm.searchFeed(onlyYouTube = onlyYouTubeSearch)
+
+    fun setSearchMode(onlyYouTube: Boolean) {
+        onlyYouTubeSearch = onlyYouTube
+        Prefs.putStr(ctx, FEED_SEARCH_MODE_PREF, if (onlyYouTube) "youtube" else "all")
+    }
+
     // ViewModel ownership keeps playback alive when Search is replaced by the Home mini-player.
     val previewPlayer = vm.feedPreviewPlayer
     var previewPlayerFailed by remember { mutableStateOf(false) }
@@ -164,7 +178,7 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
                     val grew = v.length - feed.query.length
                     vm.setFeedQuery(v)
                     // a link pasted with the keyboard's own Paste starts the search straight away
-                    if (grew > 8 && parseLinks(v).isNotEmpty()) { focus.clearFocus(); vm.searchFeed() }
+                    if (grew > 8 && parseLinks(v).isNotEmpty()) { focus.clearFocus(); searchFeed() }
                 },
                 singleLine = true,
                 placeholder = { Text(tr("Search by video name or paste a link", "ابحث باسم الفيديو أو الصق رابطًا")) },
@@ -181,17 +195,44 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
                                 clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let {
                                     vm.setFeedQuery(it)
                                     focus.clearFocus()
-                                    vm.searchFeed()      // paste = search right away, no Enter needed
+                                    searchFeed()      // paste = search right away, no Enter needed
                                 }
                             },
                         ) { Text(tr("Paste", "لصق")) }
                     }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); vm.searchFeed() }),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); searchFeed() }),
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    tr("Search on", "البحث في"),
+                    color = Muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SearchScopeOption(
+                        title = "YouTube",
+                        description = tr("YouTube only", "يوتيوب فقط"),
+                        checked = onlyYouTubeSearch,
+                        onClick = { setSearchMode(true) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SearchScopeOption(
+                        title = tr("All", "الكل"),
+                        description = tr("All enabled sites", "كل المواقع المفعّلة"),
+                        checked = !onlyYouTubeSearch,
+                        onClick = { setSearchMode(false) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
 
         // ---- website shortcuts (editable) ----
@@ -264,6 +305,44 @@ fun FeedTab(vm: DownloaderViewModel, onBackToHome: () -> Unit) {
     }
     if (previewFullscreen && feed.previewStream != null) {
         FullscreenVideoDialog(previewPlayer) { previewFullscreen = false }
+    }
+}
+
+@Composable
+private fun SearchScopeOption(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = if (checked) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.55f),
+        contentColor = if (checked) colors.onPrimaryContainer else colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (checked) colors.primary.copy(alpha = 0.8f) else colors.outline.copy(alpha = 0.3f),
+        ),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onClick() },
+                modifier = Modifier.size(28.dp),
+                colors = CheckboxDefaults.colors(checkedColor = colors.primary),
+            )
+            Spacer(Modifier.width(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(description, color = Muted, fontSize = 10.sp, maxLines = 1)
+            }
+        }
     }
 }
 

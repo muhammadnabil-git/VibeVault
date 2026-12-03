@@ -102,6 +102,7 @@ internal fun playableVideoFormatSelector(qualityHeight: Int?): String =
 
 data class FeedState(
     val query: String = "",
+    val onlyYouTubeSearch: Boolean = false,
     val loading: Boolean = false,
     val items: List<FeedItem> = emptyList(),
     val message: String = "",
@@ -133,6 +134,16 @@ data class HomeRecommendations(
 class SiteSpec(val label: String, val prefix: String?, val webDomain: String?, val audio: Boolean)
 
 const val LINK_SITE = "Link"
+
+internal fun searchSitesForMode(
+    onlyYouTube: Boolean,
+    configuredSites: List<SiteSpec>,
+    youtubeSite: SiteSpec,
+): List<SiteSpec> = if (onlyYouTube) {
+    listOf(youtubeSite)
+} else {
+    configuredSites.sortedBy { it.label != "YouTube" }
+}
 
 /** YouTube results lead the Search list; the remaining websites are interleaved to retain source variety. */
 fun interleaveResults(results: Map<String, List<FeedItem>>): List<FeedItem> {

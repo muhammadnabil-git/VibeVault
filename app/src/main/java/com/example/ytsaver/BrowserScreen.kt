@@ -145,18 +145,43 @@ private const val BROWSER_PLAYBACK_STATE_JS = """(function(){
 })()"""
 private const val BROWSER_POSITION_JS = """(function(){
     var player=document.querySelector('.html5-video-player');
-    try{if(player&&typeof player.getCurrentTime==='function')return Math.floor(player.getCurrentTime()*1000);}catch(e){}
     var video=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(v){return !v.ended;});
-    return video?Math.floor(video.currentTime*1000):0;
+    var position=0,duration=0;
+    try{if(player&&typeof player.getCurrentTime==='function')position=player.getCurrentTime();}catch(e){}
+    try{if(player&&typeof player.getDuration==='function')duration=player.getDuration();}catch(e){}
+    if(video){if(!position)position=video.currentTime||0;if(!duration&&isFinite(video.duration))duration=video.duration;}
+    return Math.floor(position*1000)+','+Math.floor(duration*1000);
+})()"""
+private const val ENSURE_YOUTUBE_AUDIO_JS = """(function(){
+    var host=location.hostname.toLowerCase();
+    if(host!=='youtube.com'&&!host.endsWith('.youtube.com')&&host!=='youtu.be')return;
+    var player=document.querySelector('.html5-video-player');
+    try{if(player&&typeof player.unMute==='function')player.unMute();if(player&&typeof player.setVolume==='function')player.setVolume(100);}catch(e){}
+    document.querySelectorAll('video').forEach(function(v){try{v.muted=false;if(v.volume===0)v.volume=1;}catch(e){}});
 })()"""
 private const val RESUME_BROWSER_VIDEO_JS = """(function(){
     var player=document.querySelector('.html5-video-player');
+    var host=location.hostname.toLowerCase();
+    if(host==='youtube.com'||host.endsWith('.youtube.com')||host==='youtu.be'){
+        try{if(player&&typeof player.unMute==='function')player.unMute();if(player&&typeof player.setVolume==='function')player.setVolume(100);}catch(e){}
+        document.querySelectorAll('video').forEach(function(v){try{v.muted=false;if(v.volume===0)v.volume=1;}catch(e){}});
+    }
     try{if(player&&typeof player.playVideo==='function'){player.playVideo();return;}}catch(e){}
     var video=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(v){return !v.ended;});
     if(video&&video.paused){var result=video.play();if(result&&result.catch)result.catch(function(){});return;}
     var frame=document.querySelector('iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]');
     if(frame)frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:''}),'*');
 })()"""
+
+private fun ensureYouTubeAudio(web: WebView, pageUrl: String?) {
+    if (!FeedLoader.isYouTubeSource(pageUrl.orEmpty())) return
+    web.evaluateJavascript(ENSURE_YOUTUBE_AUDIO_JS, null)
+    web.postDelayed({
+        if (FeedLoader.isYouTubeSource(web.url.orEmpty())) {
+            web.evaluateJavascript(ENSURE_YOUTUBE_AUDIO_JS, null)
+        }
+    }, 500L)
+}
 private const val ACTIVE_BROWSER_VIDEO_JS = """(function(){
     var videos=Array.from(document.querySelectorAll('video'));
     var active=videos.find(function(v){return !v.paused&&!v.ended;});
@@ -671,6 +696,8 @@ fun BrowserScreen(
     vm: DownloaderViewModel,
     startUrl: String,
     onClose: () -> Unit,
+    resumeVideoOnOpen: Boolean = false,
+    onResumeVideoHandled: () -> Unit = {},
     miniMode: Boolean = false,
     systemPictureInPicture: Boolean = false,
     onHome: (Boolean) -> Unit = { onClose() },
@@ -719,6 +746,7 @@ fun BrowserScreen(
     var miniWindowWidth by remember { mutableStateOf(232.dp) }
     var miniTransitionGraceUntil by remember { mutableLongStateOf(0L) }
     var browserVideoPositionMs by remember { mutableLongStateOf(0L) }
+    var browserVideoDurationMs by remember { mutableLongStateOf(0L) }
     var browserClosing by remember { mutableStateOf(false) }
     var handedOffToNative by remember { mutableStateOf(false) }
     var pipSoftPaused by remember { mutableStateOf(false) }
@@ -726,6 +754,8 @@ fun BrowserScreen(
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val reportNativePipHandoff by rememberUpdatedState(onNativePipHandoffPrepared)
     val reportBrowserVideoPosition by rememberUpdatedState(onBrowserVideoPositionChanged)
+    val resumeVideoAfterPip by rememberUpdatedState(resumeVideoOnOpen)
+    val onResumeVideoHandledNow by rememberUpdatedState(onResumeVideoHandled)
     val miniModeNow by rememberUpdatedState(miniMode)
     val videoPlayingNow by rememberUpdatedState(videoPlaying)
     val onCloseNow by rememberUpdatedState(onClose)
@@ -816,6 +846,18 @@ fun BrowserScreen(
                 view?.evaluateJavascript(viewportJs(url ?: view?.url), null)
                 if (miniModeNow) view?.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
                 if (url != null) current = url
+                if (view != null) ensureYouTubeAudio(view, url)
+                if (view != null && resumeVideoAfterPip) {
+                    if (FeedLoader.isYouTubeSource(url.orEmpty())) {
+                        view.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                        view.postDelayed({
+                            if (FeedLoader.isYouTubeSource(view.url.orEmpty())) {
+                                view.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                            }
+                        }, 500L)
+                    }
+                    onResumeVideoHandledNow()
+                }
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
                 CookieManager.getInstance().flush()
@@ -839,7 +881,11 @@ fun BrowserScreen(
                 if (url != null) {
                     current = url
                     // YouTube moves between videos without loading a new page: keep the player fitted and the page settings right
-                    view?.let { applyPageAppearance(it, url); it.evaluateJavascript(viewportJs(url), null) }
+                    view?.let {
+                        applyPageAppearance(it, url)
+                        it.evaluateJavascript(viewportJs(url), null)
+                        ensureYouTubeAudio(it, url)
+                    }
                 }
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
@@ -953,9 +999,15 @@ fun BrowserScreen(
                 reportVideoPlaying(playing)
             }
             web.evaluateJavascript(BROWSER_POSITION_JS) { result ->
-                result.toLongOrNull()?.let { position ->
-                    browserVideoPositionMs = position.coerceAtLeast(0L)
-                    reportBrowserVideoPosition(browserVideoPositionMs)
+                val values = result?.removeSurrounding("\"")?.split(',')
+                if (values?.size == 2) {
+                    values[0].toLongOrNull()?.let { position ->
+                        browserVideoPositionMs = position.coerceAtLeast(0L)
+                        reportBrowserVideoPosition(browserVideoPositionMs)
+                    }
+                    values[1].toLongOrNull()?.let { duration ->
+                        browserVideoDurationMs = duration.coerceAtLeast(0L)
+                    }
                 }
             }
             delay(700)
@@ -1135,6 +1187,21 @@ fun BrowserScreen(
 
     fun seekBrowserVideo(action: BrowserPipAction) {
         pipActionHandler.perform(action)
+    }
+
+    fun seekBrowserVideoTo(positionMs: Long) {
+        browserVideoPositionMs = positionMs.coerceIn(0L, browserVideoDurationMs.coerceAtLeast(0L))
+        val seconds = positionMs.coerceAtLeast(0L) / 1000.0
+        web.evaluateJavascript(
+            """(function(target){
+                var player=document.querySelector('.html5-video-player');
+                try{if(player&&typeof player.seekTo==='function'){player.seekTo(target,true);return true;}}catch(e){}
+                var video=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(v){return !v.ended;});
+                if(video){video.currentTime=Math.max(0,Math.min(video.duration||target,target));return true;}
+                return false;
+            })($seconds)""",
+            null,
+        )
     }
 
     fun expandBrowserVideo() {
@@ -1528,13 +1595,34 @@ fun BrowserScreen(
                     title = pageTitle.ifBlank { hostOf(current) },
                     playing = videoPlaying,
                     locked = miniControlsLocked,
+                    positionMs = browserVideoPositionMs,
+                    durationMs = browserVideoDurationMs,
                     onPrevious = { revealMiniControls(); seekBrowserVideo(BrowserPipAction.PREVIOUS) },
                     onToggle = { revealMiniControls(); toggleBrowserPlayback() },
                     onNext = { revealMiniControls(); seekBrowserVideo(BrowserPipAction.NEXT) },
+                    onSeekTo = ::seekBrowserVideoTo,
                     onToggleLock = { miniControlsLocked = !miniControlsLocked },
                     onFullscreen = { revealMiniControls(); expandBrowserVideo() },
                     onDismiss = ::stopBrowserPlayback,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                )
+            }
+            if (isPictureInPicture) {
+                BrowserMiniVideoControls(
+                    title = pageTitle.ifBlank { hostOf(current) },
+                    playing = videoPlaying,
+                    locked = true,
+                    positionMs = browserVideoPositionMs,
+                    durationMs = browserVideoDurationMs,
+                    onPrevious = { seekBrowserVideo(BrowserPipAction.PREVIOUS) },
+                    onToggle = ::toggleBrowserPlayback,
+                    onNext = { seekBrowserVideo(BrowserPipAction.NEXT) },
+                    onSeekTo = ::seekBrowserVideoTo,
+                    onToggleLock = {},
+                    onFullscreen = ::expandBrowserVideo,
+                    onDismiss = ::stopBrowserPlayback,
+                    progressOnly = true,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 )
             }
         }
@@ -1621,18 +1709,52 @@ private fun BrowserMiniVideoControls(
     title: String,
     playing: Boolean,
     locked: Boolean,
+    positionMs: Long,
+    durationMs: Long,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onToggleLock: () -> Unit,
     onFullscreen: () -> Unit,
     onDismiss: () -> Unit,
+    progressOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val progress = if (durationMs > 0) {
+        (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    var seekFraction by remember { mutableFloatStateOf(progress) }
+    var seeking by remember { mutableStateOf(false) }
+    LaunchedEffect(positionMs, durationMs, seeking) {
+        if (!seeking) seekFraction = progress
+    }
     Column(
-        modifier.background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier.background(Color.Black.copy(alpha = if (progressOnly) 0.6f else 0.72f))
+            .padding(horizontal = 8.dp, vertical = if (progressOnly) 0.dp else 4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (durationMs > 0) {
+            Slider(
+                value = seekFraction,
+                onValueChange = {
+                    seeking = true
+                    seekFraction = it
+                },
+                onValueChangeFinished = {
+                    onSeekTo((seekFraction * durationMs).toLong().coerceIn(0L, durationMs))
+                    seeking = false
+                },
+                modifier = Modifier.fillMaxWidth().height(if (progressOnly) 24.dp else 32.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                ),
+            )
+        }
+        if (!progressOnly) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 Modifier.weight(1f),
@@ -1655,7 +1777,7 @@ private fun BrowserMiniVideoControls(
                 Icon(Icons.Filled.Close, contentDescription = tr("Stop and close video", "إيقاف الفيديو وإغلاقه"), tint = Color.White)
             }
         }
-        if (!locked) {
+        if (!locked && !progressOnly) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,

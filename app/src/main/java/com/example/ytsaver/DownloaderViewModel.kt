@@ -1346,7 +1346,7 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     /** Searches every website at the same time; results appear as each one answers. */
-    fun searchFeed() {
+    fun searchFeed(onlyYouTube: Boolean = false) {
         val q = _feed.value.query.trim()
         if (q.isEmpty()) return
         feedJob?.cancel()
@@ -1354,10 +1354,12 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         recommendationJob?.cancel()
         val link = parseLinks(q).firstOrNull()
         val limit = _searchLimit.value
-        val searchSites = SEARCH_SITES.sortedBy { it.label != "YouTube" }
+        val youtubeSite = SearchEngines.builtIn.first { it.label == "YouTube" }
+        val searchSites = searchSitesForMode(onlyYouTube, SEARCH_SITES, youtubeSite)
         val sites = if (link != null) listOf(LINK_SITE) else searchSites.map { it.label }
         _feed.update {
             it.copy(
+                onlyYouTubeSearch = onlyYouTube,
                 loading = true, items = emptyList(), message = "", searched = true, searchedQuery = q,
                 siteResults = emptyMap(), siteState = sites.associateWith { 0 }, siteFilter = null,
                 siteLimit = sites.associateWith { limit }, siteMore = emptyMap(), loadingMore = false,
@@ -1413,7 +1415,9 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
         val st = _feed.value
         if (st.loading || st.loadingMore || st.searchedQuery.isBlank()) return
         val step = _searchLimit.value
-        val targets = SEARCH_SITES.filter { s -> st.siteMore[s.label] == true && (st.siteFilter == null || st.siteFilter == s.label) }
+        val youtubeSite = SearchEngines.builtIn.first { it.label == "YouTube" }
+        val targets = searchSitesForMode(st.onlyYouTubeSearch, SEARCH_SITES, youtubeSite)
+            .filter { s -> st.siteMore[s.label] == true && (st.siteFilter == null || st.siteFilter == s.label) }
         if (targets.isEmpty()) return
         val q = st.searchedQuery
         _feed.update { it.copy(loadingMore = true) }

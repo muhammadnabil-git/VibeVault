@@ -70,6 +70,14 @@ internal fun pipPrimaryAction(isPlaying: Boolean, isEnded: Boolean): PipPrimaryA
 internal fun shouldAutoEnterVideoPip(source: VideoMiniSource?): Boolean =
     source != null && source != VideoMiniSource.BROWSER
 
+internal enum class VideoBackAction {
+    GO_HOME,
+    ENTER_PIP,
+}
+
+internal fun videoBackAction(isHomeRoot: Boolean): VideoBackAction =
+    if (isHomeRoot) VideoBackAction.ENTER_PIP else VideoBackAction.GO_HOME
+
 data class BrowserNativePipHandoff(
     val item: HistoryItem,
     val positionMs: Long,
@@ -315,9 +323,9 @@ fun MiniVideoWindow(
                     createTextureVideoPlayerView(context).apply {
                         this.player = player
                         useController = !touchLocked || pictureInPicture
-                        controllerShowTimeoutMs = if (pictureInPicture) 5000 else 2500
-                        controllerHideOnTouch = true
-                        controllerAutoShow = false
+                        controllerShowTimeoutMs = if (pictureInPicture) 0 else 2500
+                        controllerHideOnTouch = !pictureInPicture
+                        controllerAutoShow = pictureInPicture
                         setControllerVisibilityListener(
                             PlayerView.ControllerVisibilityListener { visibility ->
                                 controlsVisible = visibility == View.VISIBLE && !pictureInPicture
@@ -325,14 +333,18 @@ fun MiniVideoWindow(
                             },
                         )
                         bindReplayButtonListener(this, player, pictureInPicture)
-                        hideController()
+                        setTag(R.id.pip_controller_mode, pictureInPicture)
+                        if (pictureInPicture) showController() else hideController()
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
                 },
                 update = {
+                    val wasPictureInPicture = it.getTag(R.id.pip_controller_mode) as? Boolean ?: false
                     it.player = player
                     it.useController = !touchLocked || pictureInPicture
-                    it.controllerShowTimeoutMs = if (pictureInPicture) 5000 else 2500
+                    it.controllerShowTimeoutMs = if (pictureInPicture) 0 else 2500
+                    it.controllerHideOnTouch = !pictureInPicture
+                    it.controllerAutoShow = pictureInPicture
                     it.setControllerVisibilityListener(
                         PlayerView.ControllerVisibilityListener { visibility ->
                             controlsVisible = visibility == View.VISIBLE && !pictureInPicture
@@ -340,6 +352,9 @@ fun MiniVideoWindow(
                         },
                     )
                     bindReplayButtonListener(it, player, pictureInPicture)
+                    if (pictureInPicture && !wasPictureInPicture) it.showController()
+                    if (!pictureInPicture && wasPictureInPicture) it.hideController()
+                    it.setTag(R.id.pip_controller_mode, pictureInPicture)
                     it.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play)?.setOnClickListener {
                         if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
                         player.play()
@@ -350,6 +365,7 @@ fun MiniVideoWindow(
                         binding.player.removeListener(binding.listener)
                     }
                     it.setTag(R.id.pip_replay_button_listener, null)
+                    it.setTag(R.id.pip_controller_mode, null)
                     it.player = null
                 },
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(if (pictureInPicture) 0.dp else 16.dp)),
