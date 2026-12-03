@@ -156,15 +156,12 @@ class MainActivity : ComponentActivity() {
         // stop the page's own copy first: a playing page keeps grabbing audio focus and pauses the internal player
         BrowserPipActionBridge.silenceBrowserMedia()
         handoff.item.streamUrls.forEach { PlayerHolder.registerHeaders(it, handoff.headers) }
+        PlayerHolder.get(applicationContext)
+        // the page can still take audio focus away while it shuts down, which paused the internal player:
+        // play without waiting for focus (it is switched back on as soon as the user pauses)
+        PlayerHolder.ignoreAudioFocus()
         PlayerHolder.playNow(applicationContext, listOf(handoff.item))
         PlayerHolder.peek()?.seekTo(handoff.positionMs)
-        // the page may still release audio focus a moment later: make sure the internal player keeps playing
-        val handler = android.os.Handler(mainLooper)
-        for (wait in longArrayOf(300L, 900L, 1800L)) {
-            handler.postDelayed({
-                PlayerHolder.peek()?.let { if (!it.playWhenReady) it.playWhenReady = true }
-            }, wait)
-        }
         browserNativePipHandoff = null
         setPictureInPictureEligible(
             eligible = true,
@@ -184,6 +181,11 @@ class MainActivity : ComponentActivity() {
         videoSource: VideoMiniSource? = null,
         videoPlaying: Boolean = false,
     ) {
+        if (!eligible && isInPictureInPictureMode) {
+            // a page that pauses while the window moves must not take the buttons away
+            refreshPictureInPictureActions()
+            return
+        }
         if (pictureInPictureEligible == eligible &&
             pictureInPictureVideoSource == videoSource &&
             pictureInPictureVideoPlaying == videoPlaying
@@ -203,7 +205,7 @@ class MainActivity : ComponentActivity() {
     internal fun refreshPictureInPictureActions(source: VideoMiniSource? = null, playing: Boolean? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val current = pictureInPictureVideoSource
-            ?: (if (isInPictureInPictureMode && PlayerHolder.peek() != null) VideoMiniSource.PLAYER else null)
+            ?: (if (isInPictureInPictureMode) (if (PlayerHolder.peek()?.currentMediaItem != null) VideoMiniSource.PLAYER else VideoMiniSource.BROWSER) else null)
             ?: return
         if (!pictureInPictureEligible && !isInPictureInPictureMode) return
         if (source != null && source != current) return
