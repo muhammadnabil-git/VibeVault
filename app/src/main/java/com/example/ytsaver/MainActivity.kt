@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
         if (isFinishing || isInPictureInPictureMode) return
+        holdPlaybackForPictureInPicture()
         if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) tryHandoffBrowserVideoToNativePlayer()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
@@ -156,6 +157,7 @@ class MainActivity : ComponentActivity() {
         val handoff = browserNativePipHandoff ?: return false
         // stop the page's own copy first: a playing page keeps grabbing audio focus and pauses the internal player
         BrowserPipActionBridge.silenceBrowserMedia()
+        holdPlaybackForPictureInPicture()
         handoff.item.streamUrls.forEach { PlayerHolder.registerHeaders(it, handoff.headers) }
         PlayerHolder.get(applicationContext)
         // the page can still take audio focus away while it shuts down, which paused the internal player:
@@ -204,6 +206,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pipKeepScreenOnSet = false
+
+    @Volatile private var pipHoldUntil = 0L
+
+    /** For a few seconds around the move into the PiP window the video must not be paused by anything but the user. */
+    internal fun holdPlaybackForPictureInPicture(ms: Long = 5_000L) {
+        pipHoldUntil = android.os.SystemClock.elapsedRealtime() + ms
+    }
+
+    internal fun pictureInPicturePlaybackHeld(): Boolean = android.os.SystemClock.elapsedRealtime() < pipHoldUntil
 
     /** While a video plays in the PiP window the screen must stay on; once it is paused (or PiP closes) it may sleep again. */
     internal fun updatePictureInPictureKeepScreenOn() {
@@ -288,6 +299,7 @@ class MainActivity : ComponentActivity() {
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
         updatePictureInPictureKeepScreenOn()
+        if (isInPictureInPictureMode) holdPlaybackForPictureInPicture()
         if (isInPictureInPictureMode) {
             // some devices ignore buttons set before the window finishes moving: set them again as it settles
             refreshPictureInPictureActions()
@@ -492,7 +504,11 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         browserVideoPlaying = browserVideoPlaying,
         browserOpen = browserUrl != null,
     )
-    val pictureInPictureVideoSource = miniVideoSource ?: activeVideoSource
+    // the video that was playing just before the window shrank: a blip of "paused" while it moves must not drop it
+    var sourceBeforePip by remember { mutableStateOf<VideoMiniSource?>(null) }
+    SideEffect { if (!isPictureInPicture) sourceBeforePip = activeVideoSource }
+    val stableActiveSource = if (isPictureInPicture) (activeVideoSource ?: sourceBeforePip) else activeVideoSource
+    val pictureInPictureVideoSource = miniVideoSource ?: stableActiveSource
     // keep the mini-window Play/Pause button in step with every play / pause, whoever caused it
     DisposableEffect(currentPlayer, vm.feedPreviewPlayer) {
         val activity = ctx as? MainActivity
@@ -501,6 +517,15 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 activity?.refreshPictureInPictureActions(source, player.playWhenReady && player.playbackState != Player.STATE_ENDED)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // moving into the PiP window: only the user may pause (focus loss, noisy, suppression etc. are undone)
+                if (!playWhenReady &&
+                    reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST &&
+                    activity?.pictureInPicturePlaybackHeld() == true &&
+                    player.playbackState != Player.STATE_ENDED
+                ) {
+                    player.playWhenReady = true
+                    return
+                }
                 activity?.refreshPictureInPictureActions(source, playWhenReady && player.playbackState != Player.STATE_ENDED)
             }
         }
@@ -790,7 +815,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
 
         // pressing Home on the Search tab: the preview video itself moves into the PiP window
         val pipMiniSource = miniVideoSource
-            ?: if (isPictureInPicture && activeVideoSource == VideoMiniSource.SEARCH_PREVIEW) VideoMiniSource.SEARCH_PREVIEW else null
+            ?: if (isPictureInPicture && stableActiveSource == VideoMiniSource.SEARCH_PREVIEW) VideoMiniSource.SEARCH_PREVIEW else null
         val miniNativePlayer = when (pipMiniSource) {
             VideoMiniSource.PLAYER -> PlayerHolder.peek()
             VideoMiniSource.SEARCH_PREVIEW -> vm.feedPreviewPlayer

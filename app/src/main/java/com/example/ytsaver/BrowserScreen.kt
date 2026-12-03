@@ -1125,7 +1125,7 @@ fun BrowserScreen(
             web.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
             if (wasPlayingBeforeMiniTransition && !browserVideoPausedByUser && !handedOffToNative) {
                 // the page may pause the video while the window changes size: keep resuming it during the transition
-                for (wait in longArrayOf(250L, 600L, 1000L)) {
+                for (wait in longArrayOf(250L, 350L, 400L, 500L, 500L, 500L, 500L, 500L, 500L, 500L, 500L)) {
                     delay(wait)
                     if (browserVideoPausedByUser || handedOffToNative) break
                     web.onResume()
