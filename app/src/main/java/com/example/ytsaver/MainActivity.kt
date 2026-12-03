@@ -66,7 +66,6 @@ class MainActivity : ComponentActivity() {
     private var completeBrowserPipHandoff: (() -> Unit)? = null
     private var browserRestoreAfterPip: String? = null
     private var restoreBrowserFromPip: ((String) -> Unit)? = null
-    private var pendingBrowserPipEntry = false
 
     internal fun setRestoreBrowserFromPip(callback: ((String) -> Unit)?) {
         restoreBrowserFromPip = callback
@@ -141,40 +140,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
-        if (isFinishing || isInPictureInPictureMode) return
-        holdPlaybackForPictureInPicture()
-        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
-            if (!tryHandoffBrowserVideoToNativePlayer()) {
-                pendingBrowserPipEntry = true
-                BrowserPipActionBridge.softPauseBrowserForPip()
-                return
-            }
-            pendingBrowserPipEntry = false
-            enterPictureInPictureForCurrentVideo()
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
-        enterPictureInPictureForCurrentVideo()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            shouldAutoEnterVideoPip(pictureInPictureVideoSource)
+        ) return
+        enterPictureInPictureForActiveVideo()
     }
 
-    private fun enterPictureInPictureForCurrentVideo() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isInPictureInPictureMode) return
+    internal fun enterPictureInPictureForActiveVideo(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return false
+        if (isFinishing || isInPictureInPictureMode) return isInPictureInPictureMode
+        holdPlaybackForPictureInPicture()
+        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) tryHandoffBrowserVideoToNativePlayer()
+        return enterPictureInPictureForCurrentVideo()
+    }
+
+    private fun enterPictureInPictureForCurrentVideo(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing) return false
+        if (isInPictureInPictureMode) return true
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         pictureInPictureVideoSource?.let {
             params.setActions(videoPictureInPictureActions(it, pictureInPictureVideoPlaying))
         }
-        enterPictureInPictureMode(params.build())
+        return enterPictureInPictureMode(params.build())
     }
 
     internal fun updateBrowserNativePipHandoff(handoff: BrowserNativePipHandoff?) {
         browserNativePipHandoff = handoff
         // the page cannot be trusted to keep playing in the PiP window: move to the internal player as soon as it is ready
         if (handoff != null) {
-            if (pendingBrowserPipEntry && tryHandoffBrowserVideoToNativePlayer()) {
-                pendingBrowserPipEntry = false
-                enterPictureInPictureForCurrentVideo()
-            } else if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
+            if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
                 tryHandoffBrowserVideoToNativePlayer()
             }
         }
@@ -195,7 +189,10 @@ class MainActivity : ComponentActivity() {
         // play without waiting for focus (it is switched back on as soon as the user pauses)
         PlayerHolder.ignoreAudioFocus()
         PlayerHolder.playNow(applicationContext, listOf(handoff.item))
-        PlayerHolder.peek()?.seekTo(handoff.positionMs)
+        PlayerHolder.peek()?.apply {
+            if (FeedLoader.isYouTubeSource(handoff.item.sourceUrl)) volume = 1f
+            seekTo(handoff.positionMs)
+        }
         browserNativePipHandoff = null
         browserRestoreAfterPip = handoff.item.sourceUrl
         setPictureInPictureEligible(
@@ -396,7 +393,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.appInForeground = true
-        pendingBrowserPipEntry = false
         LiveWallpaper.refreshIfDue(applicationContext)      // a new live picture when it is due
     }
 
@@ -547,6 +543,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     var miniVideoSource by rememberSaveable { mutableStateOf<VideoMiniSource?>(null) }
     var browserMiniPlayer by rememberSaveable { mutableStateOf(false) }
     var browserVideoPlaying by remember { mutableStateOf(false) }
+    var resumeBrowserAfterPip by remember { mutableStateOf(false) }
     var guideOpen by rememberSaveable { mutableStateOf(false) }
     // the (i) button is shown once after the first install and once after every update; opening it hides it for good
     val appVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
@@ -626,6 +623,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             vm.stopPlayback()
             miniVideoSource = null
             browserMiniPlayer = false
+            resumeBrowserAfterPip = true
             vm.openBrowser(url)
         }
         (ctx as? MainActivity)?.setPictureInPictureEligible(
@@ -853,6 +851,8 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             BrowserScreen(
                 vm = vm,
                 startUrl = browserUrl.orEmpty(),
+                resumeVideoOnOpen = resumeBrowserAfterPip,
+                onResumeVideoHandled = { resumeBrowserAfterPip = false },
                 onClose = {
                     browserMiniPlayer = false
                     miniVideoSource = null
@@ -943,7 +943,19 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 pictureInPicture = isPictureInPicture,
             )
         }
-        BackHandler(enabled = activeVideoSource != null) { goHome() }
+        val isHomeRoot = tab == 4 && !playerOpen && !settingsOpen && !radioOpen && !detectorOpen &&
+            !favoritesOpen && !playlistsOpen && !notesOpen && !guideOpen &&
+            (browserUrl == null || browserMiniPlayer)
+        BackHandler(enabled = activeVideoSource != null && !isPictureInPicture) {
+            when (videoBackAction(isHomeRoot)) {
+                VideoBackAction.GO_HOME -> goHome()
+                VideoBackAction.ENTER_PIP -> {
+                    if ((ctx as? MainActivity)?.enterPictureInPictureForActiveVideo() != true) {
+                        toast(ctx, L.t("Picture-in-picture could not be started.", "تعذّر بدء صورة داخل صورة."))
+                    }
+                }
+            }
+        }
     }
 
     if (!isPictureInPicture && guideOpen) FeaturesGuideDialog(onClose = { guideOpen = false })
