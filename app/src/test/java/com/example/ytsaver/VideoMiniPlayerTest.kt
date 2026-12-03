@@ -127,6 +127,21 @@ class VideoMiniPlayerTest {
     }
 
     @Test
+    fun browserMustHandoffBeforeSystemCanAutoEnterPictureInPicture() {
+        assertFalse(shouldAutoEnterVideoPip(VideoMiniSource.BROWSER))
+        assertTrue(shouldAutoEnterVideoPip(VideoMiniSource.PLAYER))
+        assertTrue(shouldAutoEnterVideoPip(VideoMiniSource.SEARCH_PREVIEW))
+        assertFalse(shouldAutoEnterVideoPip(null))
+    }
+
+    @Test
+    fun endedVideoShowsReplayInsteadOfPlayPause() {
+        assertEquals(PipPrimaryAction.REPLAY, pipPrimaryAction(isPlaying = false, isEnded = true))
+        assertEquals(PipPrimaryAction.PAUSE, pipPrimaryAction(isPlaying = true, isEnded = false))
+        assertEquals(PipPrimaryAction.PLAY, pipPrimaryAction(isPlaying = false, isEnded = false))
+    }
+
+    @Test
     fun miniPlayerDragMovesWithinScreenBounds() {
         assertEquals(
             Offset(-120f, -80f),
