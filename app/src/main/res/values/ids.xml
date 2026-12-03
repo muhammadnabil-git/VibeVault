@@ -1,4 +1,0 @@
-<resources>
-    <item name="pip_replay_button_listener" type="id" />
-    <item name="pip_controller_mode" type="id" />
-</resources>
