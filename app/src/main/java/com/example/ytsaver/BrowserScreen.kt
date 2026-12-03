@@ -248,17 +248,20 @@ internal object BrowserPipActionBridge {
     @Volatile private var pipEntered: ((Boolean) -> Unit)? = null
     @Volatile private var silence: (() -> Unit)? = null
     @Volatile private var softPause: (() -> Unit)? = null
+    @Volatile private var restore: ((Long) -> Unit)? = null
 
     fun register(
         actionHandler: BrowserPipActionHandler,
         onPipEntered: (Boolean) -> Unit,
         onSilence: (() -> Unit)? = null,
         onSoftPause: (() -> Unit)? = null,
+        onRestore: ((Long) -> Unit)? = null,
     ) {
         handler = actionHandler
         pipEntered = onPipEntered
         silence = onSilence
         softPause = onSoftPause
+        restore = onRestore
     }
 
     /** The page's own video must not start/stop in the PiP window while the internal player is being prepared. */
@@ -271,12 +274,17 @@ internal object BrowserPipActionBridge {
         silence?.invoke()
     }
 
+    fun restoreBrowserMedia(positionMs: Long) {
+        restore?.invoke(positionMs.coerceAtLeast(0L))
+    }
+
     fun unregister(actionHandler: BrowserPipActionHandler) {
         if (handler === actionHandler) {
             handler = null
             pipEntered = null
             silence = null
             softPause = null
+            restore = null
         }
     }
 
@@ -1209,7 +1217,7 @@ fun BrowserScreen(
             web.requestLayout()
             if (wasPlaying && !handedOffToNative) {
                 web.postDelayed({
-                    web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                    if (!handedOffToNative) web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
                 }, 250)
             }
         }, {
@@ -1226,6 +1234,28 @@ fun BrowserScreen(
                 web.keepScreenOn = false
                 web.evaluateJavascript(SOFT_PAUSE_BROWSER_JS, null)
             }
+        }, { positionMs ->
+            handedOffToNative = false
+            pipSoftPaused = false
+            browserVideoPausedByUser = false
+            web.keepScreenOn = true
+            web.onResume()
+            web.resumeTimers()
+            web.evaluateJavascript("if(window.__vvPipGuard)window.__vvPipGuard.userPause=false;", null)
+            val seconds = positionMs / 1000.0
+            web.evaluateJavascript(
+                """(function(target){
+                    var p=document.querySelector('.html5-video-player');
+                    try{if(p&&typeof p.seekTo==='function'){p.seekTo(target,true);return true;}}catch(e){}
+                    var v=document.querySelector('video[data-vv-mini]')||Array.from(document.querySelectorAll('video')).find(function(x){return !x.ended;});
+                    if(v){try{v.currentTime=Math.max(0,Math.min(v.duration||target,target));}catch(e){}return true;}
+                    var f=document.querySelector('iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]');
+                    if(f){f.contentWindow.postMessage(JSON.stringify({event:'command',func:'seekTo',args:[target,true]}),'*');return true;}
+                    return false;
+                })($seconds)""",
+                null,
+            )
+            web.postDelayed({ web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null) }, 180)
         })
         onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
     }
@@ -1310,8 +1340,10 @@ fun BrowserScreen(
         }
         delay(100)
         web.evaluateJavascript(if (miniMode) MINI_VIDEO_MODE_JS else RESTORE_VIDEO_MODE_JS) {
-            if (miniMode && wasPlayingBeforeMiniTransition) {
-                web.postDelayed({ web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null) }, 200)
+            if (miniMode && wasPlayingBeforeMiniTransition && !handedOffToNative) {
+                web.postDelayed({
+                    if (!handedOffToNative) web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                }, 200)
             }
         }
     }

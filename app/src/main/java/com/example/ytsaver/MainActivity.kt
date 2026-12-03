@@ -35,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,9 +68,9 @@ class MainActivity : ComponentActivity() {
     @Volatile private var browserNativeMiniHandoffPending = false
     private var completeBrowserPipHandoff: (() -> Unit)? = null
     private var browserRestoreAfterPip: String? = null
-    private var restoreBrowserFromPip: ((String) -> Unit)? = null
+    private var restoreBrowserFromPip: ((String, Long) -> Unit)? = null
 
-    internal fun setRestoreBrowserFromPip(callback: ((String) -> Unit)?) {
+    internal fun setRestoreBrowserFromPip(callback: ((String, Long) -> Unit)?) {
         restoreBrowserFromPip = callback
     }
 
@@ -191,7 +193,7 @@ class MainActivity : ComponentActivity() {
         val restore = restoreBrowserFromPip ?: return false
         val position = PlayerHolder.peek()?.currentPosition ?: 0L
         browserRestoreAfterPip = null
-        restore(urlAtPosition(url, position))
+        restore(urlAtPosition(url, position), position)
         return true
     }
 
@@ -565,6 +567,8 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
     val nativeVideoPlaying = playerVideoPlaying || currentPlayerVideoActive
     var miniVideoSource by rememberSaveable { mutableStateOf<VideoMiniSource?>(null) }
     var browserMiniPlayer by rememberSaveable { mutableStateOf(false) }
+    var browserRetainedForNativeMini by remember { mutableStateOf(false) }
+    var browserNativeMiniHandoffPending by remember { mutableStateOf(false) }
     var browserVideoPlaying by remember { mutableStateOf(false) }
     var resumeBrowserAfterPip by remember { mutableStateOf(false) }
     var guideOpen by rememberSaveable { mutableStateOf(false) }
@@ -638,18 +642,26 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         )
         (ctx as? MainActivity)?.setCompleteBrowserPipHandoff {
             miniVideoSource = VideoMiniSource.PLAYER
-            browserMiniPlayer = false
+            browserMiniPlayer = true
+            browserRetainedForNativeMini = true
+            browserNativeMiniHandoffPending = false
             browserVideoPlaying = false
             (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
-            vm.closeBrowser()
             vm.goHome(keepFeedPreview = false)
         }
-        (ctx as? MainActivity)?.setRestoreBrowserFromPip { url ->
+        (ctx as? MainActivity)?.setRestoreBrowserFromPip { url, positionMs ->
             vm.stopPlayback()
             miniVideoSource = null
-            browserMiniPlayer = false
-            resumeBrowserAfterPip = true
-            vm.openBrowser(url)
+            if (browserRetainedForNativeMini) {
+                browserRetainedForNativeMini = false
+                browserMiniPlayer = false
+                browserNativeMiniHandoffPending = false
+                BrowserPipActionBridge.restoreBrowserMedia(positionMs)
+            } else {
+                browserMiniPlayer = false
+                resumeBrowserAfterPip = true
+                vm.openBrowser(url)
+            }
         }
         (ctx as? MainActivity)?.setPictureInPictureEligible(
             eligible = pictureInPictureVideoSource != null,
@@ -668,6 +680,14 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         if (browserUrl == null && miniVideoSource == VideoMiniSource.BROWSER) {
             miniVideoSource = null
             browserMiniPlayer = false
+        }
+        if (browserRetainedForNativeMini && miniVideoSource == VideoMiniSource.PLAYER && queue.isEmpty()) {
+            browserRetainedForNativeMini = false
+            browserNativeMiniHandoffPending = false
+            browserMiniPlayer = false
+            miniVideoSource = null
+            (ctx as? MainActivity)?.clearBrowserRestoreAfterPip()
+            vm.closeBrowser()
         }
     }
 
@@ -701,7 +721,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 pictureInPicture = isPictureInPicture,
             )
         } else if (!isPictureInPicture) {
-        if (browserUrl != null && !browserMiniPlayer) {
+        if (browserUrl != null && !browserMiniPlayer && !browserRetainedForNativeMini) {
             Spacer(Modifier.weight(1f).fillMaxWidth())
         } else if (radioOpen) {
             Box(Modifier.weight(1f).fillMaxWidth().mainPagesSwipe(1, vm)) {
@@ -880,19 +900,24 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 onResumeVideoHandled = { resumeBrowserAfterPip = false },
                 onClose = {
                     (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
+                    browserRetainedForNativeMini = false
+                    browserNativeMiniHandoffPending = false
                     browserMiniPlayer = false
                     miniVideoSource = null
                     vm.closeBrowser()
                 },
-                miniMode = browserMiniPlayer || isPictureInPicture,
+                miniMode = browserMiniPlayer || browserRetainedForNativeMini || isPictureInPicture,
                 systemPictureInPicture = isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
                     val activity = ctx as? MainActivity
                     if (active && activity != null) {
+                        browserRetainedForNativeMini = true
+                        browserMiniPlayer = true
+                        browserNativeMiniHandoffPending = true
+                        vm.goHome(keepFeedPreview = false)
                         if (!activity.tryHandoffBrowserVideoToNativePlayer()) {
                             activity.requestBrowserNativeMiniHandoff()
-                            toast(ctx, L.t("Preparing video for mini-player…", "جارٍ تجهيز الفيديو للمشغّل المصغّر…"))
                         }
                     } else if (active) {
                         goHomeWithBrowserState(true)
@@ -902,13 +927,17 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 },
                 onExpand = {
                     (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
+                    browserRetainedForNativeMini = false
+                    browserNativeMiniHandoffPending = false
                     browserMiniPlayer = false
                     miniVideoSource = null
                 },
                 onVideoPlayingChanged = { browserVideoPlaying = it },
                 onNativePipHandoffPrepared = { (ctx as? MainActivity)?.updateBrowserNativePipHandoff(it) },
                 onBrowserVideoPositionChanged = { (ctx as? MainActivity)?.updateBrowserNativePipPosition(it) },
-                modifier = if (isPictureInPicture) {
+                modifier = if (browserRetainedForNativeMini) {
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp).zIndex(-1f).alpha(0f)
+                } else if (isPictureInPicture) {
                     Modifier.fillMaxSize()
                 } else if (browserMiniPlayer) {
                     Modifier.align(Alignment.BottomEnd).padding(12.dp)
@@ -923,6 +952,17 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 vm::stopPlayback,
                 compacted = compactMiniPlayer,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            )
+        }
+
+        if (browserNativeMiniHandoffPending) {
+            BrowserNativeHandoffLoadingWindow(
+                isPictureInPicture = isPictureInPicture,
+                modifier = if (isPictureInPicture) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                },
             )
         }
 
@@ -965,7 +1005,12 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 onDismiss = {
                     when (pipMiniSource) {
                         VideoMiniSource.PLAYER -> {
+                            val closeRetainedBrowser = browserRetainedForNativeMini
+                            browserRetainedForNativeMini = false
+                            browserNativeMiniHandoffPending = false
+                            browserMiniPlayer = false
                             vm.stopPlayback()
+                            if (closeRetainedBrowser) vm.closeBrowser()
                             (ctx as? MainActivity)?.clearBrowserRestoreAfterPip()
                         }
                         VideoMiniSource.SEARCH_PREVIEW -> vm.stopFeedPreview()
@@ -1015,6 +1060,38 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun BrowserNativeHandoffLoadingWindow(
+    isPictureInPicture: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = if (isPictureInPicture) modifier.fillMaxSize() else modifier.width(232.dp).height(130.dp),
+        shape = RoundedCornerShape(if (isPictureInPicture) 0.dp else 16.dp),
+        color = Color.Black,
+        contentColor = Color.White,
+        shadowElevation = if (isPictureInPicture) 0.dp else 12.dp,
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                color = Color.White,
+                strokeWidth = 3.dp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                L.t("Starting player…", "جارٍ بدء المشغّل…"),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+            )
+        }
     }
 }
 
