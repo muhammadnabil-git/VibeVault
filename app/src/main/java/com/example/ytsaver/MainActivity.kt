@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -189,6 +190,23 @@ class MainActivity : ComponentActivity() {
         setPictureInPictureParams(params.build())
     }
 
+    /** Rebuilds the mini-window buttons from the real playback state so Play/Pause always shows the right shape. */
+    internal fun refreshPictureInPictureActions(source: VideoMiniSource? = null, playing: Boolean? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val current = pictureInPictureVideoSource ?: return
+        if (!pictureInPictureEligible) return
+        if (source != null && source != current) return
+        val isPlaying = playing ?: when (current) {
+            VideoMiniSource.PLAYER -> PlayerHolder.peek()?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true
+            else -> pictureInPictureVideoPlaying
+        }
+        pictureInPictureVideoPlaying = isPlaying
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(true)
+        params.setActions(videoPictureInPictureActions(current, isPlaying))
+        runCatching { setPictureInPictureParams(params.build()) }
+    }
+
     private fun videoPictureInPictureActions(
         source: VideoMiniSource,
         playing: Boolean,
@@ -239,6 +257,7 @@ class MainActivity : ComponentActivity() {
         val wasInPip = wasInPictureInPicture
         wasInPictureInPicture = isInPictureInPictureMode
         pictureInPicture.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) refreshPictureInPictureActions()
         if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
             BrowserPipActionBridge.onPictureInPictureEntered(pictureInPictureVideoPlaying)
         }
@@ -435,6 +454,26 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
         browserOpen = browserUrl != null,
     )
     val pictureInPictureVideoSource = miniVideoSource ?: activeVideoSource
+    // keep the mini-window Play/Pause button in step with every play / pause, whoever caused it
+    DisposableEffect(currentPlayer, vm.feedPreviewPlayer) {
+        val activity = ctx as? MainActivity
+        fun listenerFor(source: VideoMiniSource, player: Player) = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                activity?.refreshPictureInPictureActions(source, player.playWhenReady && player.playbackState != Player.STATE_ENDED)
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                activity?.refreshPictureInPictureActions(source, playWhenReady && player.playbackState != Player.STATE_ENDED)
+            }
+        }
+        val main = currentPlayer?.let { listenerFor(VideoMiniSource.PLAYER, it) }
+        val preview = listenerFor(VideoMiniSource.SEARCH_PREVIEW, vm.feedPreviewPlayer)
+        if (currentPlayer != null && main != null) currentPlayer.addListener(main)
+        vm.feedPreviewPlayer.addListener(preview)
+        onDispose {
+            if (currentPlayer != null && main != null) currentPlayer.removeListener(main)
+            vm.feedPreviewPlayer.removeListener(preview)
+        }
+    }
     SideEffect {
         PipVideoActionBridge.setPreviewPlayer(
             if (pictureInPictureVideoSource == VideoMiniSource.SEARCH_PREVIEW) vm.feedPreviewPlayer else null,

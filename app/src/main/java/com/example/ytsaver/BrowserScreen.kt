@@ -921,7 +921,7 @@ fun BrowserScreen(
                 current.startsWith("http") &&
                 SystemClock.elapsedRealtime() >= nextAttemptAt
             ) {
-                nextAttemptAt = SystemClock.elapsedRealtime() + 5_000L
+                nextAttemptAt = SystemClock.elapsedRealtime() + 1_500L
                 val pageUrl = current
                 val stream = try {
                     withContext(Dispatchers.IO) {
