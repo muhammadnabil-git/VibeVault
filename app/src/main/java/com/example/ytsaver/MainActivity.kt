@@ -64,6 +64,20 @@ class MainActivity : ComponentActivity() {
     @Volatile private var pictureInPictureVideoPlaying = false
     @Volatile private var browserNativePipHandoff: BrowserNativePipHandoff? = null
     private var completeBrowserPipHandoff: (() -> Unit)? = null
+    private var browserRestoreAfterPip: String? = null
+    private var restoreBrowserFromPip: ((String) -> Unit)? = null
+
+    internal fun setRestoreBrowserFromPip(callback: ((String) -> Unit)?) {
+        restoreBrowserFromPip = callback
+    }
+
+    private fun urlAtPosition(url: String, positionMs: Long): String {
+        val sec = positionMs / 1000
+        if (sec < 3) return url
+        var base = url.substringBefore('#').replace(Regex("[?&](t|start)=[^&]*"), "")
+        if (!base.contains('?') && base.contains('&')) base = base.replaceFirst('&', '?')
+        return base + (if (base.contains('?')) "&" else "?") + "t=${sec}s"
+    }
     private var wasInPictureInPicture = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,7 +143,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pictureInPictureEligible) return
         if (isFinishing || isInPictureInPictureMode) return
         holdPlaybackForPictureInPicture()
-        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER) tryHandoffBrowserVideoToNativePlayer()
+        if (pictureInPictureVideoSource == VideoMiniSource.BROWSER && !tryHandoffBrowserVideoToNativePlayer()) {
+            BrowserPipActionBridge.softPauseBrowserForPip()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
         val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
         pictureInPictureVideoSource?.let {
@@ -166,6 +182,7 @@ class MainActivity : ComponentActivity() {
         PlayerHolder.playNow(applicationContext, listOf(handoff.item))
         PlayerHolder.peek()?.seekTo(handoff.positionMs)
         browserNativePipHandoff = null
+        browserRestoreAfterPip = handoff.item.sourceUrl
         setPictureInPictureEligible(
             eligible = true,
             videoSource = VideoMiniSource.PLAYER,
@@ -184,7 +201,7 @@ class MainActivity : ComponentActivity() {
         videoSource: VideoMiniSource? = null,
         videoPlaying: Boolean = false,
     ) {
-        if (!eligible && isInPictureInPictureMode) {
+        if (!eligible && (isInPictureInPictureMode || pictureInPicturePlaybackHeld())) {
             // a page that pauses while the window moves must not take the buttons away
             refreshPictureInPictureActions()
             return
@@ -312,6 +329,18 @@ class MainActivity : ComponentActivity() {
         if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
             BrowserPipActionBridge.onPictureInPictureEntered(pictureInPictureVideoPlaying)
         }
+        if (wasInPip && !isInPictureInPictureMode && browserRestoreAfterPip != null) {
+            // the user tapped "expand" on a browser video that played in PiP through the internal player:
+            // go back to the browser page, at the same moment of the video, instead of the internal player
+            android.os.Handler(mainLooper).postDelayed({
+                val url = browserRestoreAfterPip
+                if (url != null && !this.isInPictureInPictureMode && vm.appInForeground) {
+                    val position = PlayerHolder.peek()?.currentPosition ?: 0L
+                    browserRestoreAfterPip = null
+                    restoreBrowserFromPip?.invoke(urlAtPosition(url, position))
+                }
+            }, 350L)
+        }
         if (wasInPip && !isInPictureInPictureMode) {
             val source = pictureInPictureVideoSource
             android.os.Handler(mainLooper).postDelayed({
@@ -320,6 +349,7 @@ class MainActivity : ComponentActivity() {
                         PipVideoActionBridge.dispatch(applicationContext, it, BrowserPipAction.STOP)
                     }
                     browserNativePipHandoff = null
+                    browserRestoreAfterPip = null
                     setPictureInPictureEligible(eligible = false)
                 }
             }, 700L)
@@ -547,6 +577,12 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             browserMiniPlayer = false
             browserVideoPlaying = false
             vm.closeBrowser()
+        }
+        (ctx as? MainActivity)?.setRestoreBrowserFromPip { url ->
+            vm.stopPlayback()
+            miniVideoSource = null
+            browserMiniPlayer = false
+            vm.openBrowser(url)
         }
         (ctx as? MainActivity)?.setPictureInPictureEligible(
             eligible = pictureInPictureVideoSource != null,

@@ -125,6 +125,12 @@ private const val PIP_GUARD_JS = """(function(){
         window.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
     });
 })()"""
+private const val SOFT_PAUSE_BROWSER_JS = """(function(){
+    if(window.__vvPipGuard)window.__vvPipGuard.userPause=true;
+    var p=document.querySelector('.html5-video-player');
+    try{if(p&&typeof p.pauseVideo==='function')p.pauseVideo();}catch(e){}
+    document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});
+})()"""
 private const val RESTORE_VIDEO_MODE_JS = """(function(){
     var s=document.getElementById('__vv_mini_video_style');
     if(s)s.remove();
@@ -189,11 +195,23 @@ internal object BrowserPipActionBridge {
     @Volatile private var handler: BrowserPipActionHandler? = null
     @Volatile private var pipEntered: ((Boolean) -> Unit)? = null
     @Volatile private var silence: (() -> Unit)? = null
+    @Volatile private var softPause: (() -> Unit)? = null
 
-    fun register(actionHandler: BrowserPipActionHandler, onPipEntered: (Boolean) -> Unit, onSilence: (() -> Unit)? = null) {
+    fun register(
+        actionHandler: BrowserPipActionHandler,
+        onPipEntered: (Boolean) -> Unit,
+        onSilence: (() -> Unit)? = null,
+        onSoftPause: (() -> Unit)? = null,
+    ) {
         handler = actionHandler
         pipEntered = onPipEntered
         silence = onSilence
+        softPause = onSoftPause
+    }
+
+    /** The page's own video must not start/stop in the PiP window while the internal player is being prepared. */
+    fun softPauseBrowserForPip() {
+        softPause?.invoke()
     }
 
     /** The video now plays in the internal player: the page must stop its own copy, or the two fight over audio focus. */
@@ -206,6 +224,7 @@ internal object BrowserPipActionBridge {
             handler = null
             pipEntered = null
             silence = null
+            softPause = null
         }
     }
 
@@ -702,6 +721,8 @@ fun BrowserScreen(
     var browserVideoPositionMs by remember { mutableLongStateOf(0L) }
     var browserClosing by remember { mutableStateOf(false) }
     var handedOffToNative by remember { mutableStateOf(false) }
+    var pipSoftPaused by remember { mutableStateOf(false) }
+    val latestCurrent by rememberUpdatedState(current)
     val reportVideoPlaying by rememberUpdatedState(onVideoPlayingChanged)
     val reportNativePipHandoff by rememberUpdatedState(onNativePipHandoffPrepared)
     val reportBrowserVideoPosition by rememberUpdatedState(onBrowserVideoPositionChanged)
@@ -1092,9 +1113,18 @@ fun BrowserScreen(
             }
         }, {
             handedOffToNative = true
+            pipSoftPaused = false
             web.keepScreenOn = false
             web.evaluateJavascript("if(window.__vvPipGuard)window.__vvPipGuard.userPause=true;", null)
             web.evaluateJavascript(PAUSE_BROWSER_MEDIA_JS, null)
+        }, {
+            // YouTube plays through the internal player in PiP: keep the page quiet meanwhile (it would start/pause erratically)
+            if (FeedLoader.isYouTubeSource(latestCurrent) && !handedOffToNative) {
+                pipSoftPaused = true
+                handedOffToNative = true
+                web.keepScreenOn = false
+                web.evaluateJavascript(SOFT_PAUSE_BROWSER_JS, null)
+            }
         })
         onDispose { BrowserPipActionBridge.unregister(pipActionHandler) }
     }
@@ -1124,6 +1154,13 @@ fun BrowserScreen(
             web.resumeTimers()
             web.keepScreenOn = videoPlayingNow
         }
+        if (!systemPictureInPicture && pipSoftPaused) {
+            // back in the app without a handoff: the page plays again by itself
+            pipSoftPaused = false
+            handedOffToNative = false
+            web.evaluateJavascript("if(window.__vvPipGuard)window.__vvPipGuard.userPause=false;", null)
+            web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+        }
         if (systemPictureInPicture) {
             // a fullscreen video would be torn down when the browser switches to mini mode, which stops it:
             // leave fullscreen properly first so the page keeps its player
@@ -1140,6 +1177,16 @@ fun BrowserScreen(
                     if (browserVideoPausedByUser || handedOffToNative) break
                     web.onResume()
                     web.resumeTimers()
+                    web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                }
+            }
+            if (pipSoftPaused) {
+                // the internal player never became ready (stream not available): let the page play after all
+                delay(15_000L)
+                if (pipSoftPaused) {
+                    pipSoftPaused = false
+                    handedOffToNative = false
+                    web.evaluateJavascript("if(window.__vvPipGuard)window.__vvPipGuard.userPause=false;", null)
                     web.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
                 }
             }
