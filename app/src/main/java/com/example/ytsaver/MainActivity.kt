@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var pictureInPictureVideoSource: VideoMiniSource? = null
     @Volatile private var pictureInPictureVideoPlaying = false
     @Volatile private var browserNativePipHandoff: BrowserNativePipHandoff? = null
+    @Volatile private var browserNativeMiniHandoffPending = false
     private var completeBrowserPipHandoff: (() -> Unit)? = null
     private var browserRestoreAfterPip: String? = null
     private var restoreBrowserFromPip: ((String) -> Unit)? = null
@@ -170,8 +171,32 @@ class MainActivity : ComponentActivity() {
         if (handoff != null) {
             if (isInPictureInPictureMode && pictureInPictureVideoSource == VideoMiniSource.BROWSER) {
                 tryHandoffBrowserVideoToNativePlayer()
+            } else if (browserNativeMiniHandoffPending) {
+                tryHandoffBrowserVideoToNativePlayer()
             }
         }
+    }
+
+    internal fun requestBrowserNativeMiniHandoff() {
+        browserNativeMiniHandoffPending = true
+        if (browserNativePipHandoff != null) tryHandoffBrowserVideoToNativePlayer()
+    }
+
+    internal fun cancelBrowserNativeMiniHandoff() {
+        browserNativeMiniHandoffPending = false
+    }
+
+    internal fun restoreBrowserFromMiniPlayer(): Boolean {
+        val url = browserRestoreAfterPip ?: return false
+        val restore = restoreBrowserFromPip ?: return false
+        val position = PlayerHolder.peek()?.currentPosition ?: 0L
+        browserRestoreAfterPip = null
+        restore(urlAtPosition(url, position))
+        return true
+    }
+
+    internal fun clearBrowserRestoreAfterPip() {
+        browserRestoreAfterPip = null
     }
 
     internal fun updateBrowserNativePipPosition(positionMs: Long) {
@@ -180,6 +205,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun tryHandoffBrowserVideoToNativePlayer(): Boolean {
         val handoff = browserNativePipHandoff ?: return false
+        browserNativeMiniHandoffPending = false
         // stop the page's own copy first: a playing page keeps grabbing audio focus and pauses the internal player
         BrowserPipActionBridge.silenceBrowserMedia()
         holdPlaybackForPictureInPicture()
@@ -367,11 +393,8 @@ class MainActivity : ComponentActivity() {
             // the user tapped "expand" on a browser video that played in PiP through the internal player:
             // go back to the browser page, at the same moment of the video, instead of the internal player
             android.os.Handler(mainLooper).postDelayed({
-                val url = browserRestoreAfterPip
-                if (url != null && !this.isInPictureInPictureMode && vm.appInForeground) {
-                    val position = PlayerHolder.peek()?.currentPosition ?: 0L
-                    browserRestoreAfterPip = null
-                    restoreBrowserFromPip?.invoke(urlAtPosition(url, position))
+                if (browserRestoreAfterPip != null && !this.isInPictureInPictureMode && vm.appInForeground) {
+                    restoreBrowserFromMiniPlayer()
                 }
             }, 350L)
         }
@@ -617,7 +640,9 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
             miniVideoSource = VideoMiniSource.PLAYER
             browserMiniPlayer = false
             browserVideoPlaying = false
+            (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
             vm.closeBrowser()
+            vm.goHome(keepFeedPreview = false)
         }
         (ctx as? MainActivity)?.setRestoreBrowserFromPip { url ->
             vm.stopPlayback()
@@ -854,6 +879,7 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 resumeVideoOnOpen = resumeBrowserAfterPip,
                 onResumeVideoHandled = { resumeBrowserAfterPip = false },
                 onClose = {
+                    (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
                     browserMiniPlayer = false
                     miniVideoSource = null
                     vm.closeBrowser()
@@ -862,10 +888,20 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 systemPictureInPicture = isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
-                    // Keep the WebView attached for in-app PiP; native handoff is for system PiP entry.
-                    goHomeWithBrowserState(active)
+                    val activity = ctx as? MainActivity
+                    if (active && activity != null) {
+                        if (!activity.tryHandoffBrowserVideoToNativePlayer()) {
+                            activity.requestBrowserNativeMiniHandoff()
+                            toast(ctx, L.t("Preparing video for mini-player…", "جارٍ تجهيز الفيديو للمشغّل المصغّر…"))
+                        }
+                    } else if (active) {
+                        goHomeWithBrowserState(true)
+                    } else {
+                        goHomeWithBrowserState(false)
+                    }
                 },
                 onExpand = {
+                    (ctx as? MainActivity)?.cancelBrowserNativeMiniHandoff()
                     browserMiniPlayer = false
                     miniVideoSource = null
                 },
@@ -914,8 +950,10 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 onOpen = {
                     when (pipMiniSource) {
                         VideoMiniSource.PLAYER -> {
-                            miniVideoSource = null
-                            vm.openPlayer()
+                            if ((ctx as? MainActivity)?.restoreBrowserFromMiniPlayer() != true) {
+                                miniVideoSource = null
+                                vm.openPlayer()
+                            }
                         }
                         VideoMiniSource.SEARCH_PREVIEW -> {
                             miniVideoSource = null
@@ -926,7 +964,10 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 },
                 onDismiss = {
                     when (pipMiniSource) {
-                        VideoMiniSource.PLAYER -> vm.stopPlayback()
+                        VideoMiniSource.PLAYER -> {
+                            vm.stopPlayback()
+                            (ctx as? MainActivity)?.clearBrowserRestoreAfterPip()
+                        }
                         VideoMiniSource.SEARCH_PREVIEW -> vm.stopFeedPreview()
                         else -> Unit
                     }
