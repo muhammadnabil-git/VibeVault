@@ -1660,7 +1660,20 @@ class DownloaderViewModel(private val app: Application) : AndroidViewModel(app) 
 
     private val _browserUrl = MutableStateFlow<String?>(null)
     val browserUrl: StateFlow<String?> = _browserUrl.asStateFlow()
-    fun openBrowser(url: String) { stopFeedPreview(); _browserUrl.value = url }
+    fun openBrowser(url: String) {
+        stopFeedPreview()
+        _browserUrl.value = url
+        prefetchBrowserVideoStream(url)
+    }
+
+    /** A YouTube video page gets its internal-player stream prepared the moment the link is opened (PiP then starts at once). */
+    private fun prefetchBrowserVideoStream(url: String) {
+        if (!url.startsWith("http") || !FeedLoader.isYouTubeSource(url)) return
+        if (!(url.contains("v=") || url.contains("/shorts/") || url.contains("youtu.be/"))) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { if (DownloadEngine.ensureInit(app)) FeedLoader.playableStream(url, audio = false) }
+        }
+    }
     fun closeBrowser() { _browserUrl.value = null }
 
     private val _playerOpen = MutableStateFlow(false)

@@ -1502,6 +1502,24 @@ fun BrowserScreen(
 
         if (miniMode) {
             val isPictureInPicture = inSystemPip
+            if (isPictureInPicture && pipSoftPaused) {
+                // the internal player is being prepared: say so instead of showing a frozen page
+                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(28.dp),
+                            color = Color.White,
+                            strokeWidth = 3.dp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            L.t("Preparing video…", "جارٍ تحضير الفيديو…"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
             if (miniControlsLocked && !isPictureInPicture) {
                 Box(Modifier.fillMaxSize().clickable(onClick = {}))
             }
