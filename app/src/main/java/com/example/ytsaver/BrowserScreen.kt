@@ -86,6 +86,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.net.URI
 import java.net.URLDecoder
@@ -104,23 +105,27 @@ private const val MINI_VIDEO_MODE_JS = """(function(){
     if(!s){s=document.createElement('style');s.id='__vv_mini_video_style';document.head.appendChild(s);}
     s.textContent='html,body{width:100%!important;height:100%!important;margin:0!important;overflow:hidden!important;background:#000!important}body *{visibility:hidden!important}.html5-video-player{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;background:#000!important;z-index:2147483647!important}.html5-video-player *,video[data-vv-mini="1"]{visibility:visible!important}.html5-video-player video{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:contain!important}.html5-video-player iframe,iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}video[data-vv-mini="1"]{display:block!important;visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
 })()"""
-/** In the PiP window the page must not pause itself (hidden-page / lost-focus handlers); only a tap on our buttons may pause. */
+/**
+ * The page must not think it was hidden when the app moves into the PiP window (YouTube pauses itself then).
+ * Installed before the page's own scripts run, so these listeners fire first and can stop the page's own ones.
+ */
 private const val PIP_GUARD_JS = """(function(){
-    var g=window.__vvPipGuard;
-    if(g){g.on=true;return;}
-    g=window.__vvPipGuard={on:true,userPause:false};
-    try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});}catch(e){}
-    try{Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}
-    try{Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});}catch(e){}
-    try{Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}
-    try{document.hasFocus=function(){return true;};}catch(e){}
+    if(window.__vvPipGuard)return;
+    var g=window.__vvPipGuard={on:true,userPause:false};
+    function spoof(name,val){
+        try{
+            var d=Object.getOwnPropertyDescriptor(Document.prototype,name);
+            Object.defineProperty(document,name,{get:function(){return g.on?val:(d&&d.get?d.get.call(document):val);},configurable:true});
+        }catch(e){}
+    }
+    spoof('hidden',false);spoof('visibilityState','visible');spoof('webkitHidden',false);spoof('webkitVisibilityState','visible');
+    try{var hf=document.hasFocus;document.hasFocus=function(){return g.on?true:hf.call(document);};}catch(e){}
     ['visibilitychange','webkitvisibilitychange','pagehide','freeze','blur'].forEach(function(t){
         document.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
         window.addEventListener(t,function(e){if(g.on)e.stopImmediatePropagation();},true);
     });
 })()"""
 private const val RESTORE_VIDEO_MODE_JS = """(function(){
-    if(window.__vvPipGuard)window.__vvPipGuard.on=false;
     var s=document.getElementById('__vv_mini_video_style');
     if(s)s.remove();
     document.querySelectorAll('video[data-vv-mini]').forEach(function(v){delete v.dataset.vvMini;});
@@ -572,6 +577,9 @@ private fun configureWebView(web: WebView, userAgent: String) {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(web, true)
     }
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        WebViewCompat.addDocumentStartJavaScript(web, PIP_GUARD_JS, setOf("*"))
+    }
     // don't announce "this request comes from an app" (X-Requested-With): some sign-in pages reject it
     if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
         WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet())
@@ -956,6 +964,8 @@ fun BrowserScreen(
                     withContext(Dispatchers.IO) {
                         val app = ctx.applicationContext as? android.app.Application
                         if (app != null && DownloadEngine.ensureInit(app)) {
+                            // this is the stream the PiP window waits for: don't let other background work slow it down
+                            if (prefetch) FeedLoader.prioritizePlayableStream(pageUrl, audio = false)
                             FeedLoader.playableStream(pageUrl, audio = false)
                         } else {
                             null
