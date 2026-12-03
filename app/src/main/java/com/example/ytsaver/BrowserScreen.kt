@@ -172,6 +172,33 @@ private const val RESUME_BROWSER_VIDEO_JS = """(function(){
     var frame=document.querySelector('iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]');
     if(frame)frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:''}),'*');
 })()"""
+private const val AUTO_PLAY_HTML5_VIDEO_JS = """(function(){
+    var videos=Array.from(document.querySelectorAll('video')).filter(function(v){
+        var r=v.getBoundingClientRect();
+        return r.width>0&&r.height>0&&v.readyState>=2&&!v.ended;
+    });
+    var video=videos.find(function(v){return !v.paused;})||videos[0];
+    if(video&&video.paused){
+        var result=video.play();
+        if(result&&result.catch)result.catch(function(){});
+    }
+    var frame=document.querySelector('iframe[src*="youtube.com/embed"],iframe[src*="youtube-nocookie.com/embed"]');
+    if(frame)frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:''}),'*');
+})()"""
+
+internal fun isYouTubeVideoPage(url: String): Boolean {
+    if (!FeedLoader.isYouTubeSource(url)) return false
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    val path = uri.path.orEmpty()
+    val hasVideoId = uri.rawQuery.orEmpty().split('&').any {
+        it.substringBefore('=') == "v" && it.substringAfter('=', "").isNotBlank()
+    }
+    return (path == "/watch" && hasVideoId) ||
+        path.startsWith("/shorts/") ||
+        path.startsWith("/live/") ||
+        path.startsWith("/embed/") ||
+        (uri.host.orEmpty().endsWith("youtu.be") && path.length > 1)
+}
 
 private fun ensureYouTubeAudio(web: WebView, pageUrl: String?) {
     if (!FeedLoader.isYouTubeSource(pageUrl.orEmpty())) return
@@ -847,6 +874,21 @@ fun BrowserScreen(
                 if (miniModeNow) view?.evaluateJavascript(MINI_VIDEO_MODE_JS, null)
                 if (url != null) current = url
                 if (view != null) ensureYouTubeAudio(view, url)
+                if (view != null && isYouTubeVideoPage(url.orEmpty())) {
+                    view.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                    for (wait in longArrayOf(500L, 1_000L)) {
+                        view.postDelayed({
+                            if (view.url == url) view.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
+                        }, wait)
+                    }
+                } else if (view != null) {
+                    view.evaluateJavascript(AUTO_PLAY_HTML5_VIDEO_JS, null)
+                    for (wait in longArrayOf(500L, 1_000L)) {
+                        view.postDelayed({
+                            if (view.url == url) view.evaluateJavascript(AUTO_PLAY_HTML5_VIDEO_JS, null)
+                        }, wait)
+                    }
+                }
                 if (view != null && resumeVideoAfterPip) {
                     if (FeedLoader.isYouTubeSource(url.orEmpty())) {
                         view.evaluateJavascript(RESUME_BROWSER_VIDEO_JS, null)
@@ -971,6 +1013,7 @@ fun BrowserScreen(
     val web = remember {
         WebView(ctx).also { w ->
             configureWebView(w, userAgent())
+            w.settings.mediaPlaybackRequiresUserGesture = false
             w.webViewClient = client
             w.webChromeClient = chromeClient
             w.addJavascriptInterface(bridge, "MSBridge")
@@ -1079,6 +1122,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(miniMode, systemPictureInPicture) {
+        miniControlsVisible = false
         if (miniMode || systemPictureInPicture) {
             miniTransitionGraceUntil = SystemClock.elapsedRealtime() + 1800L
         }
@@ -1093,6 +1137,11 @@ fun BrowserScreen(
 
     fun revealMiniControls() {
         miniControlsVisible = true
+        miniControlsInteraction++
+    }
+
+    fun toggleMiniControls() {
+        miniControlsVisible = !miniControlsVisible
         miniControlsInteraction++
     }
 
@@ -1215,7 +1264,7 @@ fun BrowserScreen(
 
     LaunchedEffect(web, current, miniMode, systemPictureInPicture) {
         val wasPlayingBeforeMiniTransition = videoPlayingNow
-        web.settings.mediaPlaybackRequiresUserGesture = !miniMode
+        web.settings.mediaPlaybackRequiresUserGesture = false
         if (miniMode) {
             web.onResume()
             web.resumeTimers()
@@ -1339,13 +1388,38 @@ fun BrowserScreen(
             web.destroy()
         }
     }
-    BackHandler {
-        when {
-            miniMode -> stopBrowserPlayback()
-            customView != null -> { chromeClient.onHideCustomView() }
-            popup != null -> { popup = null }
-            web.canGoBack() -> { web.goBack() }
-            else -> { onClose() }
+    BackHandler(enabled = !systemPictureInPicture) {
+        fun handleBackForInactivePage() {
+            when {
+                miniMode -> stopBrowserPlayback()
+                customView != null -> chromeClient.onHideCustomView()
+                popup != null -> popup = null
+                web.canGoBack() -> web.goBack()
+                else -> onClose()
+            }
+        }
+
+        fun routeActiveVideoBack() {
+            videoPlaying = true
+            web.keepScreenOn = true
+            reportVideoPlaying(true)
+            if (miniModeNow) {
+                if ((ctx as? MainActivity)?.enterPictureInPictureForActiveVideo() != true) onHome(true)
+            } else {
+                onHome(true)
+            }
+        }
+
+        if (videoPlayingNow) {
+            routeActiveVideoBack()
+        } else {
+            web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
+                if (result == "true" || videoPlayingNow) {
+                    routeActiveVideoBack()
+                } else {
+                    handleBackForInactivePage()
+                }
+            }
         }
     }
 
@@ -1394,7 +1468,7 @@ fun BrowserScreen(
                 }
                 IconButton(onClick = {
                     web.evaluateJavascript(ACTIVE_BROWSER_VIDEO_JS) { result ->
-                        videoPlaying = result == "true"
+                        videoPlaying = result == "true" || videoPlayingNow
                         web.keepScreenOn = videoPlaying
                         reportVideoPlaying(videoPlaying)
                         onHome(videoPlaying)
@@ -1461,8 +1535,23 @@ fun BrowserScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
                     factory = {
+                        val touchSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+                        var touchDownX = 0f
+                        var touchDownY = 0f
                         web.setOnTouchListener { _, event ->
-                            if (event.action == android.view.MotionEvent.ACTION_DOWN) revealMiniControls()
+                            when (event.action) {
+                                android.view.MotionEvent.ACTION_DOWN -> {
+                                    touchDownX = event.x
+                                    touchDownY = event.y
+                                }
+                                android.view.MotionEvent.ACTION_UP -> {
+                                    val movedX = kotlin.math.abs(event.x - touchDownX)
+                                    val movedY = kotlin.math.abs(event.y - touchDownY)
+                                    if (miniModeNow && movedX < touchSlop && movedY < touchSlop) {
+                                        toggleMiniControls()
+                                    }
+                                }
+                            }
                             false
                         }
                         web
@@ -1587,10 +1676,7 @@ fun BrowserScreen(
                     }
                 }
             }
-            if (miniControlsLocked && !isPictureInPicture) {
-                Box(Modifier.fillMaxSize().clickable(onClick = {}))
-            }
-            if (!isPictureInPicture && (miniControlsVisible || miniControlsLocked)) {
+            if (!isPictureInPicture && miniControlsVisible) {
                 BrowserMiniVideoControls(
                     title = pageTitle.ifBlank { hostOf(current) },
                     playing = videoPlaying,
@@ -1607,7 +1693,7 @@ fun BrowserScreen(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 )
             }
-            if (isPictureInPicture) {
+            if (isPictureInPicture && miniControlsVisible) {
                 BrowserMiniVideoControls(
                     title = pageTitle.ifBlank { hostOf(current) },
                     playing = videoPlaying,

@@ -2,10 +2,8 @@ package com.example.ytsaver
 
 import android.content.Context
 import android.view.LayoutInflater
-import android.view.View
-import android.widget.ImageButton
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -15,10 +13,16 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -30,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,14 +45,14 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 @OptIn(UnstableApi::class)
 internal fun createTextureVideoPlayerView(context: Context): PlayerView =
     LayoutInflater.from(context).inflate(R.layout.preview_player_view, null, false) as PlayerView
-
-private data class ReplayButtonListenerBinding(val player: Player, val listener: Player.Listener)
 
 enum class VideoMiniSource {
     PLAYER,
@@ -267,8 +272,12 @@ fun MiniVideoWindow(
 ) {
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var windowWidth by remember { mutableStateOf(232.dp) }
-    var controlsVisible by remember { mutableStateOf(false) }
+    var controlsVisible by remember(player, pictureInPicture) { mutableStateOf(false) }
     var touchLocked by remember { mutableStateOf(false) }
+    var playerPositionMs by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
+    var playerDurationMs by remember(player) {
+        mutableLongStateOf(player.duration.takeIf { it > 0L } ?: 0L)
+    }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val windowHeight = windowWidth * (9f / 16f)
@@ -280,6 +289,13 @@ fun MiniVideoWindow(
     val maxHeightPx = with(density) { (configuration.screenHeightDp.dp - 48.dp).toPx() }
     LaunchedEffect(minX, minY) {
         dragOffset = miniVideoOffsetAfterDrag(dragOffset, 0f, 0f, minX, minY)
+    }
+    LaunchedEffect(player, controlsVisible) {
+        while (isActive && controlsVisible) {
+            playerPositionMs = player.currentPosition.coerceAtLeast(0L)
+            playerDurationMs = player.duration.takeIf { it > 0L } ?: 0L
+            delay(250L)
+        }
     }
     Surface(
         modifier = if (pictureInPicture) {
@@ -322,60 +338,24 @@ fun MiniVideoWindow(
                 factory = { context ->
                     createTextureVideoPlayerView(context).apply {
                         this.player = player
-                        useController = !touchLocked || pictureInPicture
-                        controllerShowTimeoutMs = if (pictureInPicture) 0 else 2500
-                        controllerHideOnTouch = !pictureInPicture
-                        controllerAutoShow = pictureInPicture
-                        setControllerVisibilityListener(
-                            PlayerView.ControllerVisibilityListener { visibility ->
-                                controlsVisible = visibility == View.VISIBLE && !pictureInPicture
-                                showReplayButtonIfEnded(this, visibility, pictureInPicture)
-                            },
-                        )
-                        bindReplayButtonListener(this, player, pictureInPicture)
-                        setTag(R.id.pip_controller_mode, pictureInPicture)
-                        if (pictureInPicture) showController() else hideController()
+                        useController = false
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
                 },
                 update = {
-                    val wasPictureInPicture = it.getTag(R.id.pip_controller_mode) as? Boolean ?: false
                     it.player = player
-                    it.useController = !touchLocked || pictureInPicture
-                    it.controllerShowTimeoutMs = if (pictureInPicture) 0 else 2500
-                    it.controllerHideOnTouch = !pictureInPicture
-                    it.controllerAutoShow = pictureInPicture
-                    it.setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            controlsVisible = visibility == View.VISIBLE && !pictureInPicture
-                            showReplayButtonIfEnded(it, visibility, pictureInPicture)
-                        },
-                    )
-                    bindReplayButtonListener(it, player, pictureInPicture)
-                    if (pictureInPicture && !wasPictureInPicture) it.showController()
-                    if (!pictureInPicture && wasPictureInPicture) it.hideController()
-                    it.setTag(R.id.pip_controller_mode, pictureInPicture)
-                    it.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play)?.setOnClickListener {
-                        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
-                        player.play()
-                    }
+                    it.useController = false
+                    it.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 },
-                onRelease = {
-                    (it.getTag(R.id.pip_replay_button_listener) as? ReplayButtonListenerBinding)?.let { binding ->
-                        binding.player.removeListener(binding.listener)
-                    }
-                    it.setTag(R.id.pip_replay_button_listener, null)
-                    it.setTag(R.id.pip_controller_mode, null)
-                    it.player = null
-                },
+                onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(if (pictureInPicture) 0.dp else 16.dp)),
             )
-            if (!pictureInPicture && touchLocked) {
-                Box(
-                    Modifier.fillMaxSize().clickable(onClick = {}),
-                )
-            }
-            if (!pictureInPicture && (controlsVisible || touchLocked)) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(controlsVisible) {
+                    detectTapGestures { controlsVisible = !controlsVisible }
+                },
+            )
+            if (!pictureInPicture && controlsVisible) {
                 Row(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth()
                         .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
@@ -405,31 +385,123 @@ fun MiniVideoWindow(
                         Icon(Icons.Filled.Close, contentDescription = tr("Dismiss mini player", "إغلاق المشغل المصغّر"), tint = androidx.compose.ui.graphics.Color.White)
                     }
                 }
-
+            }
+            if (controlsVisible) {
+                MiniVideoPlaybackControls(
+                    player = player,
+                    positionMs = playerPositionMs,
+                    durationMs = playerDurationMs,
+                    systemPictureInPicture = pictureInPicture,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                )
             }
         }
     }
 }
 
-private fun showReplayButtonIfEnded(playerView: PlayerView, visibility: Int, pictureInPicture: Boolean) {
-    if (!pictureInPicture || visibility != View.VISIBLE || playerView.player?.playbackState != Player.STATE_ENDED) return
-    playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play)?.apply {
-        setImageResource(R.drawable.ic_replay)
-        contentDescription = L.t("Replay video", "إعادة تشغيل الفيديو")
+@Composable
+private fun MiniVideoPlaybackControls(
+    player: Player,
+    positionMs: Long,
+    durationMs: Long,
+    systemPictureInPicture: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val progress = if (durationMs > 0L) {
+        (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
-}
-
-private fun bindReplayButtonListener(playerView: PlayerView, player: Player, pictureInPicture: Boolean) {
-    val oldBinding = playerView.getTag(R.id.pip_replay_button_listener) as? ReplayButtonListenerBinding
-    if (oldBinding?.player !== player) {
-        oldBinding?.player?.removeListener(oldBinding.listener)
+    var seekFraction by remember(player) { mutableFloatStateOf(progress) }
+    var seeking by remember(player) { mutableStateOf(false) }
+    var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
+    var playbackState by remember(player) { mutableIntStateOf(player.playbackState) }
+    DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) {
-                showReplayButtonIfEnded(playerView, View.VISIBLE, pictureInPicture)
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
             }
         }
         player.addListener(listener)
-        playerView.setTag(R.id.pip_replay_button_listener, ReplayButtonListenerBinding(player, listener))
+        onDispose { player.removeListener(listener) }
     }
-    showReplayButtonIfEnded(playerView, View.VISIBLE, pictureInPicture)
+    LaunchedEffect(positionMs, durationMs, seeking) {
+        if (!seeking) seekFraction = progress
+    }
+    Column(
+        modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Slider(
+            value = seekFraction,
+            onValueChange = {
+                seeking = true
+                seekFraction = it
+            },
+            onValueChangeFinished = {
+                if (durationMs > 0L) {
+                    player.seekTo((seekFraction * durationMs).toLong().coerceIn(0L, durationMs))
+                }
+                seeking = false
+            },
+            enabled = durationMs > 0L,
+            modifier = Modifier.fillMaxWidth().height(if (systemPictureInPicture) 24.dp else 32.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = androidx.compose.ui.graphics.Color.White,
+                activeTrackColor = androidx.compose.ui.graphics.Color(0xFFE53935),
+                inactiveTrackColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
+            ),
+        )
+        if (!systemPictureInPicture) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { player.seekToPreviousMediaItem() }) {
+                    Icon(
+                        painterResource(R.drawable.ic_skip_previous),
+                        contentDescription = tr("Previous video", "الفيديو السابق"),
+                        tint = androidx.compose.ui.graphics.Color.White,
+                    )
+                }
+                IconButton(onClick = {
+                    when (playbackState) {
+                        Player.STATE_ENDED -> {
+                            player.seekToDefaultPosition()
+                            player.play()
+                        }
+                        else -> if (isPlaying) player.pause() else player.play()
+                    }
+                }) {
+                    val icon = when {
+                        playbackState == Player.STATE_ENDED -> R.drawable.ic_replay
+                        isPlaying -> R.drawable.ic_pause
+                        else -> R.drawable.ic_play
+                    }
+                    val description = when {
+                        playbackState == Player.STATE_ENDED -> tr("Replay video", "إعادة تشغيل الفيديو")
+                        isPlaying -> tr("Pause video", "إيقاف الفيديو مؤقتًا")
+                        else -> tr("Play video", "تشغيل الفيديو")
+                    }
+                    Icon(
+                        painterResource(icon),
+                        contentDescription = description,
+                        tint = androidx.compose.ui.graphics.Color.White,
+                    )
+                }
+                IconButton(onClick = { player.seekToNextMediaItem() }) {
+                    Icon(
+                        painterResource(R.drawable.ic_skip_next),
+                        contentDescription = tr("Next video", "الفيديو التالي"),
+                        tint = androidx.compose.ui.graphics.Color.White,
+                    )
+                }
+            }
+        }
+    }
 }

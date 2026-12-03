@@ -862,11 +862,8 @@ fun App(vm: DownloaderViewModel, isPictureInPicture: Boolean = false) {
                 systemPictureInPicture = isPictureInPicture,
                 onHome = { active ->
                     browserVideoPlaying = active
-                    if (active && (ctx as? MainActivity)?.tryHandoffBrowserVideoToNativePlayer() == true) {
-                        vm.goHome(keepFeedPreview = false)
-                    } else {
-                        goHomeWithBrowserState(active)
-                    }
+                    // Keep the WebView attached for in-app PiP; native handoff is for system PiP entry.
+                    goHomeWithBrowserState(active)
                 },
                 onExpand = {
                     browserMiniPlayer = false
